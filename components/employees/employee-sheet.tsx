@@ -7,6 +7,7 @@ import { useEffect, useState, useTransition } from "react";
 import { Controller, useForm, type FieldPath } from "react-hook-form";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -41,6 +42,8 @@ function defaults(options: EmployeeFormOptions, employee?: EmployeeDetail | null
       exitDate: employee.exitDate,
       status: employee.status,
       managerId: employee.managerId,
+      branchId: employee.branchId ?? options.branches[0]?.id ?? null,
+      punchBranchIds: employee.punchBranches.map((b) => b.id),
       reportRequired: employee.reportRequired === true ? "YES" : employee.reportRequired === false ? "NO" : "ROLE",
       shiftId: employee.shiftId ?? options.shifts[0]?.id ?? 0,
       shiftEffectiveFrom: options.today,
@@ -58,6 +61,8 @@ function defaults(options: EmployeeFormOptions, employee?: EmployeeDetail | null
     exitDate: "",
     status: "ACTIVE",
     managerId: null,
+    branchId: options.branches[0]?.id ?? null,
+    punchBranchIds: [],
     reportRequired: "ROLE",
     shiftId: options.shifts.find((s) => s.isDefault)?.id ?? options.shifts[0]?.id ?? 0,
     shiftEffectiveFrom: "",
@@ -192,6 +197,61 @@ export function EmployeeSheet({
                   </datalist>
                 </div>
               </div>
+              {options.branches.length > 1 && (
+                <div className="space-y-3 rounded-md border border-line p-3.5">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="branch">Branch</Label>
+                    <Controller
+                      control={control}
+                      name="branchId"
+                      render={({ field }) => (
+                        <Select value={field.value ? String(field.value) : undefined} onValueChange={(v) => field.onChange(Number(v))}>
+                          <SelectTrigger id="branch" className="w-full sm:w-64" aria-invalid={!!errors.branchId}>
+                            <SelectValue placeholder="Pick a branch" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {options.branches.map((b) => (
+                              <SelectItem key={b.id} value={String(b.id)}>
+                                {b.name}
+                                {b.isMain && <span className="text-ink-3"> · main</span>}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      )}
+                    />
+                    {err(errors.branchId?.message) || <p className="text-caption text-ink-3">Where they punch and whose holidays they follow.</p>}
+                  </div>
+                  <Controller
+                    control={control}
+                    name="punchBranchIds"
+                    render={({ field }) => {
+                      const others = options.branches.filter((b) => b.id !== watch("branchId"));
+                      const chosen = field.value ?? [];
+                      if (!others.length) return <></>;
+                      return (
+                        <fieldset className="space-y-1">
+                          <legend className="text-label text-ink">Can also punch at</legend>
+                          <ul className="grid gap-x-3 sm:grid-cols-2">
+                            {others.map((b) => (
+                              <li key={b.id}>
+                                <label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-md px-1 text-body text-ink hover:bg-sunken md:min-h-9">
+                                  <Checkbox
+                                    checked={chosen.includes(b.id)}
+                                    onCheckedChange={(v) => field.onChange(v === true ? [...chosen, b.id] : chosen.filter((id) => id !== b.id))}
+                                  />
+                                  {b.name}
+                                </label>
+                              </li>
+                            ))}
+                          </ul>
+                          <p className="text-caption text-ink-3">For people who work across sites, e.g. an area manager. Leave empty for most staff.</p>
+                        </fieldset>
+                      );
+                    }}
+                  />
+                </div>
+              )}
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label htmlFor="manager">Reporting manager</Label>

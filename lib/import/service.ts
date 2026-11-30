@@ -195,6 +195,7 @@ export async function commitImport(id: number, options: CommitImportInput & { st
 
         // 1. People -> employees
         const defaultShift = (await tx.shift.findFirst({ where: { isDefault: true } })) ?? (await tx.shift.findFirst());
+        const mainBranch = await tx.branch.findFirst({ where: { isMain: true }, select: { id: true } });
         if (!defaultShift) throw new ImportError("Create a shift first: new employees need one.");
         const target = new Map<string, { id: number; joining: string; exit: string | null }>();
         for (const person of parsed.people) {
@@ -217,6 +218,8 @@ export async function commitImport(id: number, options: CommitImportInput & { st
                 exitDate: c.exitDate ? ymdToDb(c.exitDate) : null,
                 status: c.status,
                 departmentId: department?.id ?? null,
+                // New people from an old sheet join the main branch; HR can move them after.
+                branchId: mainBranch?.id ?? null,
                 shifts: { create: { shiftId: defaultShift.id, effectiveFrom: ymdToDb(c.joiningDate) } },
               },
             });
@@ -227,7 +230,8 @@ export async function commitImport(id: number, options: CommitImportInput & { st
 
         // 2. Holidays and extra off days
         for (const h of options.holidays) {
-          const exists = await tx.holiday.findUnique({ where: { date: ymdToDb(h.date) } });
+          // Imported holidays apply to every branch, so skip a date that already has any holiday.
+          const exists = await tx.holiday.findFirst({ where: { date: ymdToDb(h.date) } });
           if (exists) continue;
           const created = await tx.holiday.create({ data: { date: ymdToDb(h.date), name: h.name, type: "COMPANY", isDeclared: true } });
           res.createdHolidayIds.push(created.id);

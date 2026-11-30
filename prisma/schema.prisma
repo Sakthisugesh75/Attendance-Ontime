@@ -44,7 +44,69 @@ model AccessRole {
   createdAt    DateTime    @default(now()) @db.DateTime(3)
   updatedAt    DateTime    @updatedAt @db.DateTime(3)
 
-  users User[]
+  users    User[]
+  /// Branches this role is limited to; none = every branch (e.g. "Chennai HR" lists Chennai only).
+  branches AccessRoleBranch[]
+}
+
+/// An office or site. Employees belong to one branch; HR can let someone punch at others too.
+model Branch {
+  id           Int      @id @default(autoincrement())
+  name         String   @unique @db.VarChar(100)
+  code         String?  @unique @db.VarChar(20)
+  /// Shown on exports and PDFs for this branch's people (empty = the company address)
+  address      String   @default("") @db.VarChar(500)
+  /// Office location for punching; null = not set (no location check for this branch)
+  lat          Float?
+  lng          Float?
+  radiusMeters Int      @default(200)
+  /// The branch new employees go to by default (exactly one)
+  isMain       Boolean  @default(false)
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now()) @db.DateTime(3)
+  updatedAt    DateTime @updatedAt @db.DateTime(3)
+
+  employees      Employee[]            @relation("homeBranch")
+  punchEmployees EmployeePunchBranch[]
+  holidays       HolidayBranch[]
+  roles          AccessRoleBranch[]
+  punchesIn      AttendanceRecord[]    @relation("punchInBranch")
+  punchesOut     AttendanceRecord[]    @relation("punchOutBranch")
+}
+
+/// Extra branches an employee may punch at, besides their own.
+model EmployeePunchBranch {
+  employeeId Int
+  branchId   Int
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  branch   Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@id([employeeId, branchId])
+  @@index([branchId])
+}
+
+/// A holiday that applies only to some branches. A holiday with no rows here applies to all.
+model HolidayBranch {
+  holidayId Int
+  branchId  Int
+
+  holiday Holiday @relation(fields: [holidayId], references: [id], onDelete: Cascade)
+  branch  Branch  @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@id([holidayId, branchId])
+  @@index([branchId])
+}
+
+model AccessRoleBranch {
+  roleId   Int
+  branchId Int
+
+  role   AccessRole @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  branch Branch     @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, branchId])
+  @@index([branchId])
 }
 
 model User {
@@ -133,6 +195,8 @@ model Employee {
   status         EmployeeStatus @default(ACTIVE)
   photoPath      String?        @db.VarChar(255)
   managerId      Int?
+  /// Home branch: where they punch, which holidays apply, which branch-limited roles reach them
+  branchId       Int?
   userId         Int?           @unique
   /// Daily report: null = follow the sign-in role, true = always required, false = never.
   reportRequired Boolean?
@@ -140,23 +204,26 @@ model Employee {
   createdAt      DateTime       @default(now()) @db.DateTime(3)
   updatedAt      DateTime       @updatedAt @db.DateTime(3)
 
-  user         User?               @relation(fields: [userId], references: [id])
-  designation  Designation?        @relation(fields: [designationId], references: [id])
-  department   Department?         @relation(fields: [departmentId], references: [id])
-  manager      Employee?           @relation("reports", fields: [managerId], references: [id])
-  reports      Employee[]          @relation("reports")
-  shifts       ShiftAssignment[]
-  attendance   AttendanceRecord[]
-  requests     AttendanceRequest[]
-  balances     LeaveBalance[]
-  dailyReports DailyReport[]
-  leaveQuotas  LeaveQuotaRule[]
-  expenses     ExpenseClaim[]
-  assets       Asset[]
-  assetEvents  AssetEvent[]
+  user          User?                 @relation(fields: [userId], references: [id])
+  designation   Designation?          @relation(fields: [designationId], references: [id])
+  department    Department?           @relation(fields: [departmentId], references: [id])
+  branch        Branch?               @relation("homeBranch", fields: [branchId], references: [id])
+  punchBranches EmployeePunchBranch[]
+  manager       Employee?             @relation("reports", fields: [managerId], references: [id])
+  reports       Employee[]            @relation("reports")
+  shifts        ShiftAssignment[]
+  attendance    AttendanceRecord[]
+  requests      AttendanceRequest[]
+  balances      LeaveBalance[]
+  dailyReports  DailyReport[]
+  leaveQuotas   LeaveQuotaRule[]
+  expenses      ExpenseClaim[]
+  assets        Asset[]
+  assetEvents   AssetEvent[]
 
   @@index([status])
   @@index([deletedAt])
+  @@index([branchId])
 }
 
 // ---------------------------------------------------------------------------
@@ -245,11 +312,17 @@ enum HolidayType {
 
 model Holiday {
   id         Int         @id @default(autoincrement())
-  date       DateTime    @unique @db.Date
+  /// Not unique: branches can have different holidays on the same date (no two may cover the same branch)
+  date       DateTime    @db.Date
   name       String      @db.VarChar(150)
   type       HolidayType @default(STATE)
   /// One-off declared holiday (e.g. election day)
   isDeclared Boolean     @default(false)
+
+  /// Empty = every branch
+  branches HolidayBranch[]
+
+  @@index([date])
 }
 
 // ---------------------------------------------------------------------------
@@ -294,6 +367,9 @@ model AttendanceRecord {
   punchOutAccuracy  Int?
   punchInSelfie     String?           @db.VarChar(255)
   punchOutSelfie    String?           @db.VarChar(255)
+  /// Branch office the punch was made at (null = no location check, or from home / on duty)
+  punchInBranchId   Int?
+  punchOutBranchId  Int?
   workedMinutes     Int               @default(0)
   lateMinutes       Int               @default(0)
   earlyLeaveMinutes Int               @default(0)
@@ -310,8 +386,10 @@ model AttendanceRecord {
   createdAt         DateTime          @default(now()) @db.DateTime(3)
   updatedAt         DateTime          @updatedAt @db.DateTime(3)
 
-  employee    Employee     @relation(fields: [employeeId], references: [id])
-  importBatch ImportBatch? @relation(fields: [importBatchId], references: [id])
+  employee       Employee     @relation(fields: [employeeId], references: [id])
+  importBatch    ImportBatch? @relation(fields: [importBatchId], references: [id])
+  punchInBranch  Branch?      @relation("punchInBranch", fields: [punchInBranchId], references: [id], onDelete: SetNull)
+  punchOutBranch Branch?      @relation("punchOutBranch", fields: [punchOutBranchId], references: [id], onDelete: SetNull)
 
   @@unique([employeeId, date])
   @@index([date, status])

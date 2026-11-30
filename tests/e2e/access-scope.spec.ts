@@ -92,10 +92,10 @@ test("a Team Lead sees only their team in employees, muster, reports and approva
   await expect(page.getByRole("link", { name: /Meena Krishnan/ })).toHaveCount(0);
 
   // Muster: the team's rows, no bulk mark or export.
-  await page.goto("/muster?month=2026-10");
-  const grid = page.getByRole("table", { name: "Muster roll" });
-  for (const name of TEAM) await expect(grid.getByRole("rowheader", { name: new RegExp(name) })).toBeVisible();
-  for (const name of OUTSIDERS) await expect(grid.getByRole("rowheader", { name: new RegExp(name) })).toHaveCount(0);
+  await page.goto("/muster?month=2026-10&layout=calendar&day=2026-10-05");
+  const grid = page.getByRole("region", { name: "Day: 05 Oct 2026" });
+  for (const name of TEAM) await expect(grid.getByRole("button", { name: new RegExp(`^${name}, 05 Oct 2026`) })).toBeVisible();
+  for (const name of OUTSIDERS) await expect(grid.getByRole("button", { name: new RegExp(`^${name},`) })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Bulk mark" })).toHaveCount(0);
   await expect(page.getByRole("link", { name: /Excel/ })).toHaveCount(0);
   // A day can be looked at but not changed.
@@ -196,8 +196,8 @@ test("an employee without permissions is blocked; HR still reaches everyone and 
   page = await fresh(browser, page);
   await signIn(page, "hr@example.com", "Hr@12345");
   await page.goto("/muster?month=2026-10");
-  const grid = page.getByRole("table", { name: "Muster roll" });
-  for (const name of [...TEAM, ...OUTSIDERS]) await expect(grid.getByRole("rowheader", { name: new RegExp(name) })).toBeVisible();
+  const grid = page.getByRole("list", { name: "Attendance in Oct 2026" });
+  for (const name of [...TEAM, ...OUTSIDERS]) await expect(grid.getByRole("img", { name: new RegExp(`^${name}, Oct 2026`) })).toBeVisible();
   await page.goto(`/requests?view=approvals&id=${ids.meenaRequest}`);
   const drawer = page.getByRole("dialog");
   await expect(drawer.getByText("Team scope check: Meena")).toBeVisible();

@@ -37,6 +37,7 @@ export function EmployeesView({
   params,
   options,
   departments,
+  branches = [],
   access,
   canManage,
   canSeeRemoved,
@@ -46,6 +47,8 @@ export function EmployeesView({
   params: EmployeeListParams;
   options: EmployeeFormOptions;
   departments: { id: number; name: string }[];
+  /** Branch filter options (shown with more than one) */
+  branches?: { id: number; name: string }[];
   access: RoleAccess;
   /** employees.manage: shows "Add employee" (the actions check again) */
   canManage: boolean;
@@ -115,7 +118,16 @@ export function EmployeesView({
         header: () => <SortHeader label="Code" active={params.sort === "code"} dir={params.dir} onClick={() => sortBy("code")} />,
         cell: ({ row }) => <span className="text-caption font-semibold tracking-[0.02em] text-ink-2 tabular-nums [font-feature-settings:'zero']">{row.original.code}</span>,
       },
-      { id: "department", header: "Department", cell: ({ row }) => row.original.department ?? <span className="text-ink-3">—</span> },
+      {
+        id: "department",
+        header: branches.length > 1 ? "Department · branch" : "Department",
+        cell: ({ row }) => (
+          <span className="block leading-tight">
+            {row.original.department ?? <span className="text-ink-3">—</span>}
+            {branches.length > 1 && row.original.branch && <span className="block text-caption text-ink-3">{row.original.branch}</span>}
+          </span>
+        ),
+      },
       {
         id: "contact",
         header: "Contact",
@@ -214,11 +226,11 @@ export function EmployeesView({
       },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [params.sort, params.dir, canManage, canViewAttendance, access.isSuperAdmin],
+    [params.sort, params.dir, canManage, canViewAttendance, access.isSuperAdmin, branches.length],
   );
 
   const table = useReactTable({ data: list.rows, columns, getCoreRowModel: getCoreRowModel(), manualPagination: true, manualSorting: true, pageCount: list.pageCount });
-  const filtered = !!(params.q || params.department || params.status !== "ALL");
+  const filtered = !!(params.q || params.department || params.branch || params.status !== "ALL");
   const from = list.total ? (params.page - 1) * 20 + 1 : 0;
   const to = Math.min(params.page * 20, list.total);
 
@@ -276,6 +288,21 @@ export function EmployeesView({
             <Search aria-hidden className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
             <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name, code, phone or email" className="pl-9" aria-label="Search employees" />
           </div>
+          {branches.length > 1 && (
+            <Select value={params.branch ? String(params.branch) : "all"} onValueChange={(v) => setParams({ branch: v === "all" ? undefined : v })}>
+              <SelectTrigger className="w-full sm:w-44" aria-label="Branch">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All branches</SelectItem>
+                {branches.map((b) => (
+                  <SelectItem key={b.id} value={String(b.id)}>
+                    {b.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
           <Select value={params.department ? String(params.department) : "all"} onValueChange={(v) => setParams({ department: v === "all" ? undefined : v })}>
             <SelectTrigger className="w-full sm:w-48" aria-label="Department">
               <SelectValue />
@@ -398,6 +425,7 @@ export function EmployeesView({
                       <span className="block truncate text-caption text-ink-3">
                         <span className="tabular-nums">{e.code}</span>
                         {e.department ? ` · ${e.department}` : ""}
+                        {branches.length > 1 && e.branch ? ` · ${e.branch}` : ""}
                       </span>
                     </span>
                     <EmployeeStatusBadge status={e.status} />

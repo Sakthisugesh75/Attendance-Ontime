@@ -91,6 +91,7 @@ async function reset() {
     prisma.employee.deleteMany(),
     prisma.user.deleteMany(),
     prisma.accessRole.deleteMany(),
+    prisma.branch.deleteMany(),
     prisma.department.deleteMany(),
     prisma.designation.deleteMany(),
     prisma.companySetting.deleteMany(),
@@ -107,6 +108,10 @@ async function main() {
       { key: "punch", value: { selfieRequired: false } },
       { key: "caps", value: { wfhPerMonth: 4, permissionPerMonth: 2, permissionMaxMinutes: 120 } },
     ],
+  });
+  // One branch to start with, as the branches migration creates on an existing install.
+  const headOffice = await prisma.branch.create({
+    data: { name: "Head office", address: "Avinashi Road, Coimbatore, Tamil Nadu 641018", lat: 11.0168, lng: 76.9558, radiusMeters: 200, isMain: true },
   });
 
   // Mon–Fri 9:30–6:30 (8 h minimum), Saturday 9:30–5:30 (7 h minimum).
@@ -180,6 +185,7 @@ async function main() {
         joiningDate: ymdToDb(p.joined),
         dateOfBirth: "dob" in p && p.dob ? ymdToDb(p.dob) : null,
         user: { connect: { id: user.id } },
+        branch: { connect: { id: headOffice.id } },
         department: { connectOrCreate: { where: { name: p.dept }, create: { name: p.dept } } },
         designation: { connectOrCreate: { where: { name: p.desig }, create: { name: p.desig } } },
         shifts: { create: { shiftId: shift.id, effectiveFrom: ymdToDb(p.joined) } },

@@ -16,8 +16,10 @@ export const roleSchema = z.object({
   permissions: z.array(z.enum(PERMISSION_KEYS as [Permission, ...Permission[]])).max(PERMISSION_KEYS.length),
   /** People with this role send daily reports (each employee can override it). */
   dailyReports: z.boolean(),
+  /** Branches this role is limited to; empty = every branch */
+  branchIds: z.array(z.number().int().positive()).max(200).default([]),
 });
-export type RoleInput = z.infer<typeof roleSchema>;
+export type RoleInput = z.input<typeof roleSchema>;
 
 export type SystemKey = "SUPER_ADMIN" | "HR" | "EMPLOYEE";
 

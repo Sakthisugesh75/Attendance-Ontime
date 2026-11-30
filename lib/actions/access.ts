@@ -6,7 +6,7 @@ import type { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { assignAccessRole } from "@/lib/access/assign";
-import { cleanPermissions, type Scope } from "@/lib/access/permissions";
+import { branchAssignError, cleanPermissions, type Scope } from "@/lib/access/permissions";
 import { writeAudit } from "@/lib/audit";
 import { prisma } from "@/lib/prisma";
 import { actionUser, Forbidden, type SessionUser } from "@/lib/session";
@@ -48,13 +48,27 @@ function tempPassword(): string {
   return chars.join("");
 }
 
-const roleSnapshot = (r: { name: string; description: string; scope: Scope; permissions: unknown; dailyReports: boolean }) => ({
+const roleSnapshot = (r: { name: string; description: string; scope: Scope; permissions: unknown; dailyReports: boolean }, branchIds?: number[]) => ({
   name: r.name,
   description: r.description,
   scope: r.scope,
   dailyReports: r.dailyReports,
   permissions: cleanPermissions(r.permissions),
+  ...(branchIds && { branches: branchIds.length ? branchIds : "all" }),
 });
+
+/**
+ * The branches a role will be limited to: existing branches only. Someone who is branch-limited
+ * themselves can only give out roles inside their own branches (no widening their own reach).
+ */
+async function roleBranches(actor: SessionUser, ids: number[]): Promise<{ ok: true; ids: number[] } | { ok: false; error: string }> {
+  const rows = ids.length ? await prisma.branch.findMany({ where: { id: { in: [...new Set(ids)] } }, select: { id: true } }) : [];
+  const valid = rows.map((r) => r.id).sort((a, b) => a - b);
+  if (actor.branchIds && !actor.isSuperAdmin) {
+    if (!valid.length || valid.some((id) => !actor.branchIds!.includes(id))) return { ok: false, error: "You can only make roles limited to your own branches." };
+  }
+  return { ok: true, ids: valid };
+}
 
 // ---- Roles --------------------------------------------------------------------------
 
@@ -75,10 +89,14 @@ export async function createRole(input: RoleInput): Promise<AccessResult> {
     const v = parsed.data;
     const grant = grantError(actor, v.permissions, v.scope);
     if (grant) return fail(grant);
+    const branches = await roleBranches(actor, v.branchIds);
+    if (!branches.ok) return fail(branches.error, "branchIds");
 
     const role = await prisma.$transaction(async (tx) => {
-      const created = await tx.accessRole.create({ data: { name: v.name, description: v.description, scope: v.scope, permissions: cleanPermissions(v.permissions), dailyReports: v.dailyReports } });
-      await writeAudit({ actorId: actor.id, action: "ROLE_CREATE", entity: "AccessRole", entityId: created.id, after: roleSnapshot(created) }, tx);
+      const created = await tx.accessRole.create({
+        data: { name: v.name, description: v.description, scope: v.scope, permissions: cleanPermissions(v.permissions), dailyReports: v.dailyReports, branches: { create: branches.ids.map((branchId) => ({ branchId })) } },
+      });
+      await writeAudit({ actorId: actor.id, action: "ROLE_CREATE", entity: "AccessRole", entityId: created.id, after: roleSnapshot(created, branches.ids) }, tx);
       return created;
     });
     revalidate();
@@ -96,22 +114,33 @@ export async function updateRole(roleId: number, input: RoleInput): Promise<Acce
     if (!parsed.success) return fail(parsed.error.issues[0]!.message, String(parsed.error.issues[0]!.path[0] ?? ""));
     const v = parsed.data;
 
-    const before = await prisma.accessRole.findUnique({ where: { id: roleId } });
+    const before = await prisma.accessRole.findUnique({ where: { id: roleId }, include: { branches: { select: { branchId: true } } } });
     if (!before) return fail("This role no longer exists.");
     const editError = roleEditError(before, v);
     if (editError) return fail(editError, editError.includes("renamed") ? "name" : undefined);
     const grant = grantError(actor, v.permissions, v.scope);
     if (grant) return fail(grant);
     if (await holdsRole(actor, roleId)) return fail(OWN_ROLE);
+    const branches = before.systemKey === "SUPER_ADMIN" ? { ok: true as const, ids: [] } : await roleBranches(actor, v.branchIds ?? []);
+    if (!branches.ok) return fail(branches.error, "branchIds");
 
     const after = await prisma.$transaction(async (tx) => {
       const updated = await tx.accessRole.update({
         where: { id: roleId },
         data: { name: v.name, description: v.description, scope: v.scope, permissions: cleanPermissions(v.permissions), dailyReports: v.dailyReports },
       });
+      await tx.accessRoleBranch.deleteMany({ where: { roleId } });
+      if (branches.ids.length) await tx.accessRoleBranch.createMany({ data: branches.ids.map((branchId) => ({ roleId, branchId })) });
       const { added, removed } = diffPermissions(cleanPermissions(before.permissions), cleanPermissions(updated.permissions));
       await writeAudit(
-        { actorId: actor.id, action: "ROLE_UPDATE", entity: "AccessRole", entityId: roleId, before: roleSnapshot(before), after: { ...roleSnapshot(updated), added, removed } },
+        {
+          actorId: actor.id,
+          action: "ROLE_UPDATE",
+          entity: "AccessRole",
+          entityId: roleId,
+          before: roleSnapshot(before, before.branches.map((b) => b.branchId)),
+          after: { ...roleSnapshot(updated, branches.ids), added, removed },
+        },
         tx,
       );
       return updated;
@@ -143,6 +172,8 @@ export async function deleteRole(roleId: number, moveToRoleId?: number | null): 
         await assignAccessRole(tx, u.id, moveTo!.id);
         await writeAudit({ actorId: actor.id, action: "USER_ROLE", entity: "User", entityId: u.id, before: { role: role.name }, after: { role: moveTo!.name }, reason: `Role "${role.name}" deleted` }, tx);
       }
+      // Remove its branch limits first: not every MySQL install enforces the cascade.
+      await tx.accessRoleBranch.deleteMany({ where: { roleId } });
       await tx.accessRole.delete({ where: { id: roleId } });
       await writeAudit(
         { actorId: actor.id, action: "ROLE_DELETE", entity: "AccessRole", entityId: roleId, before: roleSnapshot(role), after: moveTo ? { movedUsers: role.users.length, movedTo: moveTo.name } : undefined },
@@ -179,8 +210,10 @@ export async function changeUserRole(userId: number, roleId: number): Promise<Ac
     id.parse(userId);
     id.parse(roleId);
     const result = await prisma.$transaction(async (tx) => {
-      const role = await tx.accessRole.findUnique({ where: { id: roleId } });
+      const role = await tx.accessRole.findUnique({ where: { id: roleId }, include: { branches: { select: { branchId: true } } } });
       if (!role) throw new GuardError("This role no longer exists.");
+      const branchError = branchAssignError(actor.isSuperAdmin ? null : actor.branchIds, { scope: role.scope, branchIds: role.branches.map((b) => b.branchId) });
+      if (branchError) throw new GuardError(branchError);
       const { target, name, roleName } = await guardedTarget(tx, actor, userId, "role", role.systemKey === "SUPER_ADMIN");
       if (target.accessRoleId === role.id) return { name, role: role.name, unchanged: true };
       await assignAccessRole(tx, userId, role.id);

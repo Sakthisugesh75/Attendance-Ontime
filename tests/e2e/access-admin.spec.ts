@@ -64,7 +64,7 @@ test("Super Admin creates a role, assigns it, and controls sign-in; HR can't ope
   await expect(admin.getByText(`Role "${ROLE}" created`)).toBeVisible();
   const card = admin.getByTestId("role-card").filter({ hasText: ROLE });
   await expect(card).toContainText("Own team");
-  await expect(card).toContainText("2/15");
+  await expect(card).toContainText("2/17");
 
   // ---- Assign it to Meena --------------------------------------------------------
   await openUser(admin, "meena@example.com", /Meena Krishnan/);

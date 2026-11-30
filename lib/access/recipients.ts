@@ -1,6 +1,7 @@
 import "server-only";
-import { accessOf, can, type Permission } from "@/lib/access/permissions";
+import { accessOf, branchLimitOf, can, type Permission } from "@/lib/access/permissions";
 import { inReach, reachIds } from "@/lib/access/team";
+import { limitToBranches } from "@/lib/branch-rules";
 import { prisma } from "@/lib/prisma";
 
 /** An active user holding a permission, with the employees their role reaches (null = everyone). */
@@ -9,19 +10,24 @@ export interface Holder {
   reach: number[] | null;
 }
 
-/** Every active user who holds `permission`, with their reach. */
+/** Every active user who holds `permission`, with their reach (team and branch limits applied). */
 export async function permissionHolders(permission: Permission): Promise<Holder[]> {
   const users = await prisma.user.findMany({
     where: { isActive: true },
-    select: { id: true, role: true, accessRole: { select: { name: true, permissions: true, scope: true } }, employee: { select: { id: true, deletedAt: true } } },
+    select: {
+      id: true,
+      role: true,
+      accessRole: { select: { name: true, permissions: true, scope: true, branches: { select: { branchId: true } } } },
+      employee: { select: { id: true, deletedAt: true } },
+    },
   });
-  const holders = users.map((u) => ({ u, access: accessOf(u) })).filter((x) => can(x.access, permission));
+  const holders = users.map((u) => ({ u, access: accessOf(u), branchIds: branchLimitOf(u) })).filter((x) => can(x.access, permission));
   if (!holders.length) return [];
-  const needsLinks = holders.some((x) => !x.access.isSuperAdmin && x.access.scope === "TEAM");
-  const links = needsLinks ? await prisma.employee.findMany({ where: { deletedAt: null }, select: { id: true, managerId: true } }) : [];
-  return holders.map(({ u, access }) => {
+  const needsStaff = holders.some((x) => (!x.access.isSuperAdmin && x.access.scope === "TEAM") || x.branchIds);
+  const staff = needsStaff ? await prisma.employee.findMany({ where: { deletedAt: null }, select: { id: true, managerId: true, branchId: true } }) : [];
+  return holders.map(({ u, access, branchIds }) => {
     const employeeId = u.employee && !u.employee.deletedAt ? u.employee.id : null;
-    return { userId: u.id, reach: reachIds(access, employeeId, links) };
+    return { userId: u.id, reach: limitToBranches(reachIds(access, employeeId, staff), branchIds, staff, employeeId) };
   });
 }
 

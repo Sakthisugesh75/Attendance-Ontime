@@ -31,12 +31,14 @@ export interface RoleRow {
   permissions: Permission[];
   systemKey: SystemKey | null;
   dailyReports: boolean;
+  /** Branches the role is limited to; empty = every branch */
+  branchIds: number[];
   userCount: number;
   updatedAt: string;
 }
 
 export async function listRoles(): Promise<RoleRow[]> {
-  const roles = await prisma.accessRole.findMany({ include: { _count: { select: { users: true } } } });
+  const roles = await prisma.accessRole.findMany({ include: { _count: { select: { users: true } }, branches: { select: { branchId: true } } } });
   const order = (k: string | null) => (k === "SUPER_ADMIN" ? 0 : k === "HR" ? 1 : k === "EMPLOYEE" ? 2 : 3);
   return roles
     .map((r) => ({
@@ -47,6 +49,7 @@ export async function listRoles(): Promise<RoleRow[]> {
       permissions: r.systemKey === "SUPER_ADMIN" ? PERMISSION_KEYS : cleanPermissions(r.permissions),
       systemKey: (r.systemKey as SystemKey | null) ?? null,
       dailyReports: r.dailyReports,
+      branchIds: r.systemKey === "SUPER_ADMIN" ? [] : r.branches.map((b) => b.branchId),
       userCount: r._count.users,
       updatedAt: istStamp(r.updatedAt),
     }))

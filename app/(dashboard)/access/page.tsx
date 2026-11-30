@@ -4,6 +4,7 @@ import { RolesView } from "@/components/access/roles-view";
 import { UsersView } from "@/components/access/users-view";
 import { PageHeader } from "@/components/layout/page-header";
 import { activityOverview, listAccessUsers, listRoles, roleOptions } from "@/lib/access/queries";
+import { branchOptions } from "@/lib/branches";
 import { requirePermission } from "@/lib/session";
 import { parseAccessParams } from "@/lib/validations/access";
 
@@ -22,7 +23,7 @@ export default async function AccessPage({ searchParams }: { searchParams: Promi
         description="Decide who can do what, see who is signed in, and step in when an account needs help."
       />
       <AccessTabs active={params.tab} />
-      {params.tab === "roles" && <RolesView roles={await listRoles()} actor={actor} />}
+      {params.tab === "roles" && <RolesView roles={await listRoles()} actor={actor} branches={await branchOptions()} actorBranchIds={me.isSuperAdmin ? null : me.branchIds} />}
       {params.tab === "users" && <UsersTab params={params} actor={actor} />}
       {params.tab === "activity" && <ActivityOverviewView data={await activityOverview()} />}
     </div>

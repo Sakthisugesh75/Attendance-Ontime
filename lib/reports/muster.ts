@@ -1,4 +1,5 @@
 import "server-only";
+import { holidayApplies } from "@/lib/branch-rules";
 import type { AttendanceStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { istDate, monthDates, weekdayOf } from "@/lib/time";
@@ -52,15 +53,18 @@ export interface MusterData {
  * The muster roll for a month: every employee employed in it (within `reach`, null = everyone),
  * every day computed by the attendance service.
  */
-export async function loadMuster(month: string, department: number | null, reach: number[] | null = null, now = new Date()): Promise<MusterData> {
+export async function loadMuster(month: string, department: number | null, reach: number[] | null = null, now = new Date(), branch: number | null = null): Promise<MusterData> {
   const dates = monthDates(month);
   const today = istDate(now);
-  const list = await loadEmployeeDays({ from: dates[0]!, to: dates.at(-1)!, department, reach }, now);
+  const list = await loadEmployeeDays({ from: dates[0]!, to: dates.at(-1)!, department, branch, reach }, now);
+  // Column labels: holidays for every branch, plus the filtered branch's own. A branch-only
+  // holiday still shows in each person's cell when no branch is picked.
+  const rows = await prisma.holiday.findMany({
+    where: { date: { gte: new Date(`${dates[0]}T00:00:00Z`), lte: new Date(`${dates.at(-1)}T00:00:00Z`) } },
+    include: { branches: { select: { branchId: true } } },
+  });
   const holidays = new Map(
-    (await prisma.holiday.findMany({ where: { date: { gte: new Date(`${dates[0]}T00:00:00Z`), lte: new Date(`${dates.at(-1)}T00:00:00Z`) } } })).map((h) => [
-      h.date.toISOString().slice(0, 10),
-      h.name,
-    ]),
+    rows.filter((h) => holidayApplies({ branchIds: h.branches.map((b) => b.branchId) }, branch)).map((h) => [h.date.toISOString().slice(0, 10), h.name]),
   );
 
   return {

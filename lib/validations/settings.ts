@@ -399,6 +399,7 @@ export const SETTINGS_TABS = [
   { key: "shifts", label: "Shifts" },
   { key: "leave-types", label: "Leave types" },
   { key: "policies", label: "Policies" },
+  { key: "branches", label: "Branches" },
   { key: "punching", label: "Punching" },
   { key: "organisation", label: "Departments" },
   { key: "report-forms", label: "Report forms" },

@@ -36,8 +36,17 @@ function toRow(a: Prisma.AssetGetPayload<{ include: typeof include }>) {
 }
 export type AssetRow = ReturnType<typeof toRow>;
 
-export async function listAssets(params: AssetListParams) {
+/**
+ * Assets a manager may see: everything not with anyone (store, repair, retired: company
+ * inventory) plus what's held by people in their reach (null = everyone). A team- or
+ * branch-limited manager doesn't see who holds equipment elsewhere.
+ */
+const visibleTo = (reach: number[] | null): Prisma.AssetWhereInput => (reach ? { OR: [{ employeeId: null }, { employeeId: { in: reach } }] } : {});
+
+export async function listAssets(params: AssetListParams, reach: number[] | null = null) {
+  const scope = visibleTo(reach);
   const where: Prisma.AssetWhereInput = {
+    AND: [scope],
     ...(params.status !== "ALL" && { status: params.status }),
     ...(params.category && { category: params.category }),
     ...(params.q && {
@@ -46,9 +55,9 @@ export async function listAssets(params: AssetListParams) {
   };
   const [rows, counts, categories, value] = await Promise.all([
     prisma.asset.findMany({ where, include, orderBy: [{ tag: "asc" }], take: 500 }),
-    prisma.asset.groupBy({ by: ["status"], _count: true }),
+    prisma.asset.groupBy({ by: ["status"], where: scope, _count: true }),
     prisma.asset.findMany({ distinct: ["category"], select: { category: true }, orderBy: { category: "asc" } }),
-    prisma.asset.aggregate({ where: { status: { not: "RETIRED" } }, _sum: { cost: true } }),
+    prisma.asset.aggregate({ where: { AND: [scope, { status: { not: "RETIRED" } }] }, _sum: { cost: true } }),
   ]);
   const count = (s: AssetStatusKey) => counts.find((c) => c.status === s)?._count ?? 0;
   return {
@@ -72,8 +81,12 @@ export async function nextAssetTag(): Promise<string> {
   return `AST${String(max + 1).padStart(3, "0")}`;
 }
 
-/** People who can receive an asset. */
-export const assignableEmployees = () =>
+/** People who can receive an asset (only those in the manager's reach; null = everyone). */
+export const assignableEmployees = (reach: number[] | null = null) =>
   prisma.employee
-    .findMany({ where: { deletedAt: null, status: { not: "EXITED" } }, orderBy: { fullName: "asc" }, select: { id: true, fullName: true, code: true } })
+    .findMany({
+      where: { deletedAt: null, status: { not: "EXITED" }, ...(reach && { id: { in: reach } }) },
+      orderBy: { fullName: "asc" },
+      select: { id: true, fullName: true, code: true },
+    })
     .then((rows) => rows.map((e) => ({ id: e.id, name: e.fullName, code: e.code })));

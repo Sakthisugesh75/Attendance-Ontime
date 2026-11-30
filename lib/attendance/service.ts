@@ -2,6 +2,7 @@ import "server-only";
 import type { AttendanceRecord, AttendanceStatus, HalfDaySession, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { addDays, dbToYmd, hhmmToMinutes, istDate, istMinutes, weekdayOf, ymdToDb } from "@/lib/time";
+import { groupByDate, holidayFor, type BranchHoliday } from "@/lib/branch-rules";
 import { computeDayStatus, type DayInput, type DayResult } from "./compute-status";
 import { isWeeklyOff, type WeeklyOffPattern, type WeeklyOffRuleLike } from "./weekly-off";
 
@@ -14,7 +15,8 @@ export interface AttendanceContext {
   defaultShift: ShiftWithDays | null;
   shifts: Map<number, ShiftWithDays>;
   rules: WeeklyOffRuleLike[];
-  holidays: Map<string, string>;
+  /** Holidays by date; each applies to every branch or only to some (see holidayFor) */
+  holidays: Map<string, BranchHoliday[]>;
   requests: CtxRequest[];
   records: Map<string, AttendanceRecord>;
 }
@@ -27,6 +29,8 @@ interface CtxEmployee {
   /** Current department / designation: pick their own weekly-off rule, if any */
   departmentId?: number | null;
   designationId?: number | null;
+  /** Home branch: decides which branch-only holidays apply */
+  branchId?: number | null;
 }
 
 interface CtxRequest {
@@ -45,11 +49,11 @@ export async function loadContext(employeeIds: number[], from: string, to: strin
   const [employees, shifts, rules, holidays, requests, records] = await Promise.all([
     prisma.employee.findMany({
       where: { id: { in: employeeIds } },
-      select: { id: true, joiningDate: true, exitDate: true, departmentId: true, designationId: true, shifts: { orderBy: { effectiveFrom: "asc" } } },
+      select: { id: true, joiningDate: true, exitDate: true, departmentId: true, designationId: true, branchId: true, shifts: { orderBy: { effectiveFrom: "asc" } } },
     }),
     prisma.shift.findMany({ include: shiftInclude }),
     prisma.weeklyOffRule.findMany(),
-    prisma.holiday.findMany({ where: { date: { gte: ymdToDb(from), lte: ymdToDb(to) } } }),
+    prisma.holiday.findMany({ where: { date: { gte: ymdToDb(from), lte: ymdToDb(to) } }, include: { branches: { select: { branchId: true } } } }),
     prisma.attendanceRequest.findMany({
       where: {
         employeeId: { in: employeeIds },
@@ -75,6 +79,7 @@ export async function loadContext(employeeIds: number[], from: string, to: strin
           assignments: e.shifts.map((s) => ({ shiftId: s.shiftId, from: dbToYmd(s.effectiveFrom), to: s.effectiveTo ? dbToYmd(s.effectiveTo) : null })),
           departmentId: e.departmentId,
           designationId: e.designationId,
+          branchId: e.branchId,
         },
       ]),
     ),
@@ -90,7 +95,7 @@ export async function loadContext(employeeIds: number[], from: string, to: strin
       customOffDates: (r.customOffDates as string[] | null) ?? null,
       customWorkDates: (r.customWorkDates as string[] | null) ?? null,
     })),
-    holidays: new Map(holidays.map((h) => [dbToYmd(h.date), h.name])),
+    holidays: groupByDate(holidays.map((h) => ({ id: h.id, date: dbToYmd(h.date), name: h.name, branchIds: h.branches.map((b) => b.branchId) }))),
     requests: requests.map((r) => ({
       employeeId: r.employeeId,
       type: r.type as CtxRequest["type"],
@@ -131,7 +136,7 @@ export function computeFromContext(ctx: AttendanceContext, employeeId: number, y
     : null;
   const record = ctx.records.get(recordKey(employeeId, ymd)) ?? null;
   const today = istDate(now);
-  const holiday = ctx.holidays.get(ymd) ?? null;
+  const holiday = holidayFor(ctx.holidays, ymd, emp.branchId ?? null);
   const weeklyOff = isWeeklyOff(ctx.rules, ymd, { shiftId: shift?.id ?? null, departmentId: emp.departmentId, designationId: emp.designationId });
 
   const reqs = ctx.requests.filter((r) => r.employeeId === employeeId && r.from <= ymd && r.to >= ymd);

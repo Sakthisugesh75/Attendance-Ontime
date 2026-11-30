@@ -12,6 +12,7 @@ export interface PickerEmployee {
   name: string;
   code: string;
   departmentId: number | null;
+  branchId?: number | null;
 }
 
 /** Multi-select of employees; applies when the popover closes so the report runs once. */

@@ -27,6 +27,7 @@ const ADMIN_PAGES = [
   "/employees",
   "/muster",
   "/reports?report=monthly-summary",
+  "/reports?report=daily-reports",
   "/import",
   "/daily-reports",
   "/expenses",
@@ -97,7 +98,7 @@ async function check(page: Page, vp: (typeof VIEWPORTS)[number], who: string, pa
 
 for (const vp of VIEWPORTS) {
   test(`no sideways overflow at ${vp.name}`, async ({ browser }) => {
-    test.setTimeout(300_000);
+    test.setTimeout(480_000);
     mkdirSync(`${OUT}/${vp.name}`, { recursive: true });
     const employee = await signIn(browser, vp, "anitha@example.com", "Employee@123");
     const problems = await check(employee.page, vp, "employee", EMPLOYEE_PAGES);

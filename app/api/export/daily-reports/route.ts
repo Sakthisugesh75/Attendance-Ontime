@@ -1,7 +1,7 @@
 import ExcelJS from "exceljs";
 import type { NextRequest } from "next/server";
 import { reportsForExport } from "@/lib/daily-reports";
-import { exportHeader, fileResponse, XLSX_TYPE } from "@/lib/reports/export";
+import { exportHeader, fileResponse, letterheadBranch, XLSX_TYPE } from "@/lib/reports/export";
 import { parseReportParams, periodSlug } from "@/lib/reports/params";
 import { routeUser, scopeEmployeeIds } from "@/lib/session";
 import { istDate } from "@/lib/time";
@@ -29,7 +29,7 @@ const COLUMNS: { header: string; key: string; width: number }[] = [
 ];
 
 /**
- * GET /api/export/daily-reports?from=&to=
+ * GET /api/export/daily-reports?from=&to=&dept=&emp= (same filters as Reports → Daily report history)
  * Daily work reports as Excel, one row per task (a report without tasks gets one row).
  * Needs reports.export or dailyreports.review and covers only the employees in reach.
  */
@@ -40,7 +40,7 @@ export async function GET(req: NextRequest) {
   // Same date handling as reports: defaults to this month, at most a year.
   const p = parseReportParams(Object.fromEntries(req.nextUrl.searchParams), istDate());
   try {
-    const [reports, header] = await Promise.all([reportsForExport(p.from, p.to, await scopeEmployeeIds(res.user)), exportHeader("Daily work reports", p.from, p.to)]);
+    const [reports, header] = await Promise.all([reportsForExport(p.from, p.to, await scopeEmployeeIds(res.user), { department: p.dept, branch: p.branch, employees: p.emp }), exportHeader("Daily work reports", p.from, p.to, { branchId: p.branch ?? letterheadBranch(res.user) })]);
 
     const wb = new ExcelJS.Workbook();
     wb.creator = header.company;

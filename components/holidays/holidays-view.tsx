@@ -1,13 +1,14 @@
 "use client";
 
-import { Building2, CalendarHeart, ChevronLeft, ChevronRight, Flag, Landmark, Megaphone, PartyPopper, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
+import { Building2, CalendarHeart, ChevronLeft, ChevronRight, Flag, Landmark, MapPin, Megaphone, PartyPopper, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { StatCard } from "@/components/attendance/stat-card";
 import { EmptyState, PageHeader, Panel } from "@/components/layout/page-header";
 import { ConfirmButton } from "@/components/settings/confirm-button";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { deleteHoliday } from "@/lib/actions/holidays";
 import { formatDate, monthLabel, WEEKDAYS, weekdayOf, ymdToDb } from "@/lib/time";
 import { cn } from "@/lib/utils";
@@ -20,6 +21,21 @@ export interface HolidayItem {
   name: string;
   type: HolidayTypeKey;
   isDeclared: boolean;
+  /** Branches it applies to; empty = every branch */
+  branchIds: number[];
+}
+
+export type BranchOption = { id: number; name: string };
+
+/** "All branches", or the names of the branches a holiday applies to. */
+export function BranchChip({ branchIds, branches }: { branchIds: number[]; branches: BranchOption[] }) {
+  const names = branchIds.map((id) => branches.find((b) => b.id === id)?.name).filter(Boolean);
+  return (
+    <span className="inline-flex h-[22px] max-w-full items-center gap-1 rounded-full bg-glass pr-2 pl-1.5 text-caption font-semibold text-ink-2 ring-1 ring-line ring-inset">
+      <MapPin aria-hidden className="size-3.5 shrink-0" />
+      <span className="truncate">{names.length ? names.join(", ") : "All branches"}</span>
+    </span>
+  );
 }
 
 const TYPE_CHIP: Record<HolidayTypeKey, string> = {
@@ -43,8 +59,38 @@ export function TypeChip({ type }: { type: HolidayTypeKey }) {
   );
 }
 
-export function HolidaysView({ year, today, canEdit, holidays, yearsWithData }: { year: number; today: string; canEdit: boolean; holidays: HolidayItem[]; yearsWithData: number[] }) {
+export function HolidaysView({
+  year,
+  today,
+  canEdit,
+  holidays,
+  yearsWithData,
+  branches,
+  branchFilter,
+  allHolidays,
+}: {
+  year: number;
+  today: string;
+  canEdit: boolean;
+  holidays: HolidayItem[];
+  yearsWithData: number[];
+  branches: BranchOption[];
+  /** HR's branch filter (null = every branch) */
+  branchFilter: number | null;
+  /** Every holiday of the year, for the form's "already a holiday" check */
+  allHolidays: HolidayItem[];
+}) {
   const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const multiBranch = branches.length > 1;
+  const setBranch = (v: string) => {
+    const next = new URLSearchParams(searchParams.toString());
+    if (v === "all") next.delete("branch");
+    else next.set("branch", v);
+    router.push(`${pathname}${next.size ? `?${next}` : ""}`, { scroll: false });
+  };
+  const yearHref = (y: number) => `/holidays?year=${y}${branchFilter ? `&branch=${branchFilter}` : ""}`;
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<HolidayItem | null>(null);
   const openSheet = (h: HolidayItem | null) => {
@@ -71,14 +117,14 @@ export function HolidaysView({ year, today, canEdit, holidays, yearsWithData }: 
         title="Holidays"
         description={
           holidays.length
-            ? `${holidays.length} holiday${holidays.length === 1 ? "" : "s"} in ${year}${year === currentYear ? `, ${remaining} still to come` : ""}. They count as paid days off for everyone.`
+            ? `${holidays.length} holiday${holidays.length === 1 ? "" : "s"} in ${year}${year === currentYear ? `, ${remaining} still to come` : ""}. ${multiBranch ? (canEdit ? "Each counts as a paid day off for the branches it applies to." : "These are the holidays for your branch; each is a paid day off.") : "They count as paid days off for everyone."}`
             : `No holidays listed for ${year} yet.`
         }
         actions={
           <>
             <nav aria-label="Year" className="flex items-center rounded-md border border-line-strong bg-surface">
               <Button variant="ghost" size="icon" asChild className="rounded-r-none">
-                <Link href={`/holidays?year=${year - 1}`} aria-label={`Holidays in ${year - 1}`} scroll={false}>
+                <Link href={yearHref(year - 1)} aria-label={`Holidays in ${year - 1}`} scroll={false}>
                   <ChevronLeft />
                 </Link>
               </Button>
@@ -86,7 +132,7 @@ export function HolidaysView({ year, today, canEdit, holidays, yearsWithData }: 
                 {year}
               </span>
               <Button variant="ghost" size="icon" asChild className="rounded-l-none">
-                <Link href={`/holidays?year=${year + 1}`} aria-label={`Holidays in ${year + 1}`} scroll={false}>
+                <Link href={yearHref(year + 1)} aria-label={`Holidays in ${year + 1}`} scroll={false}>
                   <ChevronRight />
                 </Link>
               </Button>
@@ -95,6 +141,21 @@ export function HolidaysView({ year, today, canEdit, holidays, yearsWithData }: 
               <Button variant="ghost" asChild>
                 <Link href="/holidays">This year</Link>
               </Button>
+            )}
+            {canEdit && multiBranch && (
+              <Select value={branchFilter ? String(branchFilter) : "all"} onValueChange={setBranch}>
+                <SelectTrigger className="w-44" aria-label="Branch">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All branches</SelectItem>
+                  {branches.map((b) => (
+                    <SelectItem key={b.id} value={String(b.id)}>
+                      {b.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             )}
             {canEdit && (
               <Button onClick={() => openSheet(null)}>
@@ -144,6 +205,7 @@ export function HolidaysView({ year, today, canEdit, holidays, yearsWithData }: 
                         <p className="mt-1 flex flex-wrap items-center gap-1.5 text-caption text-ink-3">
                           <span>{WEEKDAYS[weekdayOf(h.date)]}</span>
                           <TypeChip type={h.type} />
+                          {multiBranch && canEdit && <BranchChip branchIds={h.branchIds} branches={branches} />}
                           {h.isDeclared && (
                             <span className="inline-flex items-center gap-1 text-caption" title="One-off declared holiday">
                               <Megaphone aria-hidden className="size-3.5" /> Declared
@@ -207,7 +269,7 @@ export function HolidaysView({ year, today, canEdit, holidays, yearsWithData }: 
         </p>
       )}
 
-      {canEdit && <HolidaySheet open={open} onOpenChange={setOpen} holiday={editing} defaultDate={defaultDate} existing={holidays} />}
+      {canEdit && <HolidaySheet open={open} onOpenChange={setOpen} holiday={editing} defaultDate={defaultDate} existing={allHolidays} branches={branches} />}
     </div>
   );
 }

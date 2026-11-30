@@ -17,7 +17,7 @@ export interface ReportResult extends ReportTable {
  * `reach` limits it to the employees the viewer may see (null = everyone).
  */
 export async function runReport(p: ReportParams, reach: number[] | null = null, now = new Date()): Promise<ReportResult> {
-  const list = await loadEmployeeDays({ from: p.from, to: p.to, department: p.dept, employees: p.emp, reach }, now);
+  const list = await loadEmployeeDays({ from: p.from, to: p.to, department: p.dept, branch: p.branch, employees: p.emp, reach }, now);
   const table = buildReport(p.report, list);
   const sort = table.columns.some((c) => c.key === p.sort) ? p.sort : REPORT_META[p.report].defaultSort;
   return {

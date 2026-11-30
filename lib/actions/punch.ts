@@ -4,7 +4,8 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { revalidatePath } from "next/cache";
 import { writeAudit } from "@/lib/audit";
-import { distanceMeters } from "@/lib/attendance/geo";
+import { checkOffice, type OfficeCheck } from "@/lib/branch-rules";
+import { punchOffices } from "@/lib/branches";
 import { recomputeDay } from "@/lib/attendance/service";
 import { prisma } from "@/lib/prisma";
 import { actionUser, Forbidden } from "@/lib/session";
@@ -15,6 +16,9 @@ import { punchSchema, type PunchInput } from "@/lib/validations/punch";
 export type ActionResult = { ok: true; message: string } | { ok: false; error: string };
 
 const STORAGE = path.join(process.cwd(), "storage");
+
+/** 840 m, 1.2 km */
+const formatMeters = (m: number) => (m < 1000 ? `${m} m` : `${(m / 1000).toFixed(1)} km`);
 
 export async function punchIn(input: PunchInput): Promise<ActionResult> {
   return punch("IN", input);
@@ -48,16 +52,18 @@ async function punch(kind: "IN" | "OUT", raw: PunchInput): Promise<ActionResult>
     if (kind === "OUT" && !existing?.punchInAt) return fail("Punch in first.");
     if (kind === "OUT" && existing?.punchOutAt) return fail("You have already punched out today.");
 
-    // Geofence: required unless an approved WFH / on-duty covers today.
+    // Location check: inside a branch office the person may punch at (their own branch, plus any
+    // extra ones HR allowed). Required unless an approved WFH / on-duty covers today.
     const geofence = await getSetting("geofence");
-    if (arrival && !geofence.enabled) return fail("Arrival punch needs the office location set up in Settings → Punching.");
+    const { allowed } = await punchOffices(employee.id);
+    const located = location ? checkOffice(location, allowed) : null;
+    const tooFar = (c: Extract<OfficeCheck, { ok: false }>) =>
+      fail(`You are about ${formatMeters(c.distance)} from ${c.nearest.name}. Punch from within ${c.nearest.radiusMeters} m of ${allowed.length > 1 ? "one of your branch offices" : "the office"}.`);
+    if (arrival && !geofence.enabled) return fail("Arrival punch needs the location check switched on in Settings → Punching.");
     if (arrival) {
       // No WFH / on-duty bypass: the point of an arrival punch is that you are at the office.
-      if (!location) return fail("Allow location access to punch from the office.");
-      const distance = distanceMeters(location, geofence);
-      if (distance > geofence.radiusMeters + Math.min(location.accuracy, 100)) {
-        return fail(`You are about ${Math.round(distance)} m from the office. Punch from within ${geofence.radiusMeters} m.`);
-      }
+      if (!location || !located) return fail("Allow location access to punch from the office.");
+      if (!located.ok) return tooFar(located);
     } else if (geofence.enabled) {
       const remote = await prisma.attendanceRequest.count({
         where: {
@@ -69,14 +75,12 @@ async function punch(kind: "IN" | "OUT", raw: PunchInput): Promise<ActionResult>
         },
       });
       if (!remote) {
-        if (!location) return fail("Allow location access to punch from the office.");
-        const distance = distanceMeters(location, geofence);
-        // Give the phone's reported accuracy (capped) the benefit of the doubt.
-        if (distance > geofence.radiusMeters + Math.min(location.accuracy, 100)) {
-          return fail(`You are about ${Math.round(distance)} m from the office. Punch from within ${geofence.radiusMeters} m.`);
-        }
+        if (!location || !located) return fail("Allow location access to punch from the office.");
+        if (!located.ok) return tooFar(located);
       }
     }
+    // The branch office the punch was made at (also recorded when the check is off, if they're at one).
+    const branchId = located?.ok ? (located.branch?.id ?? null) : null;
 
     const { selfieRequired } = await getSetting("punch");
     // Arrival punches skip the selfie (the phone may be locked); they are recorded with source ARRIVAL so HR can tell.
@@ -86,8 +90,8 @@ async function punch(kind: "IN" | "OUT", raw: PunchInput): Promise<ActionResult>
     const geo = location ? { lat: location.lat, lng: location.lng, acc: Math.round(location.accuracy) } : null;
     const data =
       kind === "IN"
-        ? { punchInAt: now, punchInLat: geo?.lat, punchInLng: geo?.lng, punchInAccuracy: geo?.acc, punchInSelfie: selfiePath, ...(arrival ? { source: "ARRIVAL" as const } : {}) }
-        : { punchOutAt: now, punchOutLat: geo?.lat, punchOutLng: geo?.lng, punchOutAccuracy: geo?.acc, punchOutSelfie: selfiePath };
+        ? { punchInAt: now, punchInLat: geo?.lat, punchInLng: geo?.lng, punchInAccuracy: geo?.acc, punchInSelfie: selfiePath, punchInBranchId: branchId, ...(arrival ? { source: "ARRIVAL" as const } : {}) }
+        : { punchOutAt: now, punchOutLat: geo?.lat, punchOutLng: geo?.lng, punchOutAccuracy: geo?.acc, punchOutSelfie: selfiePath, punchOutBranchId: branchId };
 
     // The unique (employeeId, date) index makes a double-tap race fail instead of creating two records.
     const record = existing
@@ -98,7 +102,7 @@ async function punch(kind: "IN" | "OUT", raw: PunchInput): Promise<ActionResult>
       : await prisma.attendanceRecord.create({ data: { employeeId: employee.id, date: ymdToDb(today), source: arrival ? "ARRIVAL" : "WEB", ...data } });
 
     await recomputeDay(employee.id, today);
-    await writeAudit({ actorId: user.id, action: kind === "IN" ? "PUNCH_IN" : "PUNCH_OUT", entity: "AttendanceRecord", entityId: record.id, after: { at: now.toISOString(), location: geo, ...(arrival ? { via: "arrival notification" } : {}) } });
+    await writeAudit({ actorId: user.id, action: kind === "IN" ? "PUNCH_IN" : "PUNCH_OUT", entity: "AttendanceRecord", entityId: record.id, after: { at: now.toISOString(), location: geo, ...(branchId && { branch: located?.ok ? located.branch?.name : null }), ...(arrival ? { via: "arrival notification" } : {}) } });
 
     revalidatePath("/dashboard");
     revalidatePath("/attendance");

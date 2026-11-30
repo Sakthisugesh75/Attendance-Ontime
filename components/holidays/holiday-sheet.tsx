@@ -7,15 +7,17 @@ import { useEffect, useState, useTransition } from "react";
 import { Controller, useForm, type FieldPath } from "react-hook-form";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { createHoliday, updateHoliday } from "@/lib/actions/holidays";
+import { holidayClash } from "@/lib/branch-rules";
 import { addDays, formatDate, WEEKDAYS, weekdayOf } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { HOLIDAY_TYPE_LABEL, HOLIDAY_TYPES, holidayDates, MAX_HOLIDAY_SPAN, newHolidaySchema, type NewHolidayInput } from "@/lib/validations/holidays";
-import type { HolidayItem } from "./holidays-view";
+import type { BranchOption, HolidayItem } from "./holidays-view";
 
 const TYPE_HINT: Record<NewHolidayInput["type"], string> = {
   NATIONAL: "Republic Day, Independence Day…",
@@ -37,6 +39,7 @@ export function HolidaySheet({
   holiday,
   defaultDate,
   existing = [],
+  branches = [],
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
@@ -44,6 +47,8 @@ export function HolidaySheet({
   defaultDate: string;
   /** Holidays already on the calendar, to flag days a range would skip */
   existing?: HolidayItem[];
+  /** Active branches; with more than one, the holiday can apply to some of them only */
+  branches?: BranchOption[];
 }) {
   const router = useRouter();
   const [pending, start] = useTransition();
@@ -51,13 +56,15 @@ export function HolidaySheet({
   const [multi, setMulti] = useState(false);
   const initial = (): NewHolidayInput =>
     holiday
-      ? { date: holiday.date, toDate: "", name: holiday.name, type: holiday.type, isDeclared: holiday.isDeclared }
-      : { date: defaultDate, toDate: "", name: "", type: "STATE", isDeclared: false };
+      ? { date: holiday.date, toDate: "", name: holiday.name, type: holiday.type, isDeclared: holiday.isDeclared, branchIds: holiday.branchIds }
+      : { date: defaultDate, toDate: "", name: "", type: "STATE", isDeclared: false, branchIds: [] };
   const form = useForm<NewHolidayInput>({ resolver: zodResolver(newHolidaySchema), defaultValues: initial() });
   const { register, control, watch, formState } = form;
   const errors = formState.errors;
   const date = watch("date");
   const toDate = watch("toDate");
+  const branchIds = watch("branchIds") ?? [];
+  const multiBranch = branches.length > 1;
 
   useEffect(() => {
     if (open) {
@@ -68,7 +75,9 @@ export function HolidaySheet({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, holiday]);
 
-  const takenOn = new Map(existing.map((h) => [h.date, h.name]));
+  // A day is taken when a holiday there already covers one of the chosen branches.
+  const takenName = (d: string) => holidayClash(existing, { id: holiday?.id, date: d, name: "", branchIds })?.name;
+  const takenOn = new Map(existing.map((h) => h.date).filter((d) => takenName(d)).map((d) => [d, takenName(d)!]));
   const rangeOk = multi && isYmd(date) && isYmd(toDate) && toDate! >= date;
   const days = rangeOk ? holidayDates(date, toDate) : [];
   const newDays = days.filter((d) => !takenOn.has(d)).length;
@@ -93,7 +102,7 @@ export function HolidaySheet({
       <SheetContent className="gap-0 border-line bg-raised p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-[560px]">
         <SheetHeader className="gap-1 border-b border-line px-5 py-4 pr-14 sm:px-6">
           <SheetTitle className="text-title-3 text-ink">{holiday ? "Edit holiday" : "Add holiday"}</SheetTitle>
-          <SheetDescription className="text-body text-ink-2">{multi ? "Attendance for those days is recalculated for everyone." : "Attendance for that day is recalculated for everyone."}</SheetDescription>
+          <SheetDescription className="text-body text-ink-2">{multi ? "Attendance for those days is recalculated." : "Attendance for that day is recalculated."}</SheetDescription>
         </SheetHeader>
         <form id="holiday-form" onSubmit={onSubmit} noValidate className="flex-1 space-y-5 overflow-y-auto px-5 py-5 sm:px-6">
           {!holiday && (
@@ -233,6 +242,66 @@ export function HolidaySheet({
               )}
             />
           </div>
+          {multiBranch && (
+            <Controller
+              control={control}
+              name="branchIds"
+              render={({ field }) => {
+                const value = field.value ?? [];
+                const some = value.length > 0;
+                return (
+                  <fieldset className="space-y-2.5">
+                    <legend className="text-label text-ink">Applies to</legend>
+                    <div role="radiogroup" aria-label="Applies to" className="grid grid-cols-2 gap-1 rounded-md bg-sunken p-1">
+                      {[
+                        { value: false, label: "All branches" },
+                        { value: true, label: "Some branches" },
+                      ].map((o) => (
+                        <button
+                          key={o.label}
+                          type="button"
+                          role="radio"
+                          aria-checked={some === o.value}
+                          onClick={() => field.onChange(o.value ? (value.length ? value : [branches[0]!.id]) : [])}
+                          className={cn(
+                            "h-10 rounded-sm text-label transition-colors duration-[120ms] outline-none focus-visible:ring-2 focus-visible:ring-brand md:h-8",
+                            some === o.value ? "bg-surface text-ink shadow-sm" : "text-ink-2 hover:text-ink",
+                          )}
+                        >
+                          {o.label}
+                        </button>
+                      ))}
+                    </div>
+                    {some && (
+                      <ul className="grid gap-1 sm:grid-cols-2">
+                        {branches.map((b) => {
+                          const checked = value.includes(b.id);
+                          return (
+                            <li key={b.id}>
+                              <label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-md px-2 text-body text-ink hover:bg-sunken">
+                                <Checkbox
+                                  checked={checked}
+                                  onCheckedChange={(v) => {
+                                    const next = v === true ? [...value, b.id] : value.filter((id) => id !== b.id);
+                                    // Unticking the last one means every branch.
+                                    field.onChange(next);
+                                  }}
+                                />
+                                {b.name}
+                              </label>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                    <p className="text-caption text-ink-3">
+                      {some ? "Only people in the ticked branches get the day off; others work as usual." : "A day off for everyone in every branch, e.g. Republic Day or Diwali."}
+                    </p>
+                  </fieldset>
+                );
+              }}
+            />
+          )}
           <label className="flex items-start justify-between gap-4 rounded-md border border-line p-3.5">
             <span>
               <span className="block text-body font-medium">One-off declared holiday</span>

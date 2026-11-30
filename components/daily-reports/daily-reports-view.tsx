@@ -1,7 +1,8 @@
 "use client";
 
 import { LiveRefresh } from "@/components/layout/live-refresh";
-import { Download, NotebookPen } from "lucide-react";
+import { Download, History, NotebookPen } from "lucide-react";
+import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useTransition } from "react";
 import { PageHeader } from "@/components/layout/page-header";
@@ -20,9 +21,11 @@ export interface DailyReportsViewProps {
   today: string;
   mine: { data: MyReportsData; initialDate: string } | null;
   team: { day: TeamDay; currentEmployeeId: number | null; isSuperAdmin: boolean } | null;
+  /** Can open Reports: shows a "History" link to Reports → Daily report history */
+  canSeeHistory?: boolean;
 }
 
-export function DailyReportsView({ view, showTabs, today, mine, team }: DailyReportsViewProps) {
+export function DailyReportsView({ view, showTabs, today, mine, team, canSeeHistory }: DailyReportsViewProps) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -60,6 +63,13 @@ export function DailyReportsView({ view, showTabs, today, mine, team }: DailyRep
             {showTabs && (
               <Button variant="mint" onClick={() => switchView("mine")}>
                 <NotebookPen /> Write my report
+              </Button>
+            )}
+            {canSeeHistory && (
+              <Button variant="outline" asChild>
+                <Link href={`/reports?report=daily-reports&from=${addDays(today, -29)}&to=${today}`}>
+                  <History /> History
+                </Link>
               </Button>
             )}
             <DropdownMenu>

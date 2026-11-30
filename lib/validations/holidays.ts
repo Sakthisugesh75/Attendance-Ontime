@@ -16,8 +16,10 @@ export const holidaySchema = z.object({
   name: z.string().trim().min(2, "Enter the holiday name").max(150),
   type: z.enum(HOLIDAY_TYPES),
   isDeclared: z.boolean(),
+  /** Branches it applies to; empty = every branch */
+  branchIds: z.array(z.number().int().positive()).max(200).default([]),
 });
-export type HolidayInput = z.infer<typeof holidaySchema>;
+export type HolidayInput = z.input<typeof holidaySchema>;
 
 /** Longest stretch added in one go (e.g. a school-style break); longer needs two entries. */
 export const MAX_HOLIDAY_SPAN = 31;
@@ -30,7 +32,7 @@ export const newHolidaySchema = holidaySchema
     if (v.toDate < v.date) ctx.addIssue({ code: "custom", path: ["toDate"], message: "The last day can't be before the first day" });
     else if (holidayDates(v.date, v.toDate).length > MAX_HOLIDAY_SPAN) ctx.addIssue({ code: "custom", path: ["toDate"], message: `Up to ${MAX_HOLIDAY_SPAN} days at a time` });
   });
-export type NewHolidayInput = z.infer<typeof newHolidaySchema>;
+export type NewHolidayInput = z.input<typeof newHolidaySchema>;
 
 /** Every date from `from` to `to` inclusive (YYYY-MM-DD); just `from` when `to` is empty or earlier. */
 export function holidayDates(from: string, to?: string): string[] {

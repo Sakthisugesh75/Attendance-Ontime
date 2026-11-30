@@ -278,12 +278,65 @@ export async function punchedInWithoutReport(ymd: string) {
   return people.filter((p) => reportExpected(p, roleDefault)).map(({ id, userId, fullName }) => ({ id, userId, fullName }));
 }
 
-/** Reports in a date range for the Excel export, oldest first. */
-export async function reportsForExport(from: string, to: string, reach: number[] | null) {
+/** Who a report list covers: the viewer's reach, narrowed by the Reports filters. */
+export interface ReportFilter {
+  department?: number | null;
+  branch?: number | null;
+  /** Chosen employees; empty = everyone in reach */
+  employees?: number[];
+}
+
+function historyWhere(from: string, to: string, reach: number[] | null, f: ReportFilter = {}): Prisma.DailyReportWhereInput {
+  const chosen = f.employees?.length ? f.employees : null;
+  const ids = chosen && reach ? chosen.filter((id) => reach.includes(id)) : (chosen ?? reach);
+  return {
+    date: { gte: ymdToDb(from), lte: ymdToDb(to) },
+    ...(ids && { employeeId: { in: ids } }),
+    ...((f.department || f.branch) && { employee: { ...(f.department && { departmentId: f.department }), ...(f.branch && { branchId: f.branch }) } }),
+  };
+}
+
+const historyEmployee = { select: { id: true, code: true, fullName: true, department: { select: { name: true } } } } as const;
+
+/** Reports in a date range for the Excel export, oldest first. Same filters as the history list. */
+export async function reportsForExport(from: string, to: string, reach: number[] | null, filter: ReportFilter = {}) {
   const reports = await prisma.dailyReport.findMany({
-    where: { date: { gte: ymdToDb(from), lte: ymdToDb(to) }, ...(reach && { employeeId: { in: reach } }) },
-    include: { ...reportInclude, employee: { select: { code: true, fullName: true, department: { select: { name: true } } } } },
+    where: historyWhere(from, to, reach, filter),
+    include: { ...reportInclude, employee: historyEmployee },
     orderBy: [{ date: "asc" }, { employee: { fullName: "asc" } }],
   });
   return reports.map((r) => ({ ...toRow(r), employee: { code: r.employee.code, name: r.employee.fullName, department: r.employee.department?.name ?? "" } }));
 }
+
+export interface HistoryRow extends ReportRow {
+  employee: { id: number; code: string; name: string; department: string };
+}
+
+/**
+ * Reports → Daily report history: everyone's sent reports in a period, newest first, one page at
+ * a time, with counts for the summary row. Limited to the viewer's reach.
+ */
+export async function reportHistory(o: { from: string; to: string; reach: number[] | null; page: number; pageSize: number } & ReportFilter) {
+  const where = historyWhere(o.from, o.to, o.reach, o);
+  const [total, waiting, people] = await Promise.all([
+    prisma.dailyReport.count({ where }),
+    prisma.dailyReport.count({ where: { ...where, reviewedAt: null } }),
+    prisma.dailyReport.groupBy({ by: ["employeeId"], where }).then((g) => g.length),
+  ]);
+  const pageCount = Math.max(1, Math.ceil(total / o.pageSize));
+  const page = Math.min(Math.max(1, o.page), pageCount);
+  const reports = await prisma.dailyReport.findMany({
+    where,
+    include: { ...reportInclude, employee: historyEmployee },
+    orderBy: [{ date: "desc" }, { employee: { fullName: "asc" } }],
+    skip: (page - 1) * o.pageSize,
+    take: o.pageSize,
+  });
+  const rows: HistoryRow[] = reports.map((r) => ({
+    ...toRow(r),
+    employee: { id: r.employee.id, code: r.employee.code, name: r.employee.fullName, department: r.employee.department?.name ?? "" },
+  }));
+  return { rows, total, waiting, reviewed: total - waiting, people, page, pageCount };
+}
+
+export type ReportHistory = Awaited<ReturnType<typeof reportHistory>>;
