@@ -21,12 +21,14 @@ export const TASK_STATUS_META: Record<TaskStatus, { label: string; dot: string; 
 /** How many days back a missed report can still be filled (today is day 0). */
 export const MAX_BACK_DAYS = 7;
 export const MAX_TASKS = 30;
+/** Characters per task (tasks are stored as JSON, so this is the only limit). */
+export const MAX_TASK_TEXT = 1000;
 
 const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick a date");
 
 export const taskSchema = z
   .object({
-    title: z.string().trim().max(200, "Keep the task under 200 characters"),
+    title: z.string().trim().max(MAX_TASK_TEXT, `Keep the task under ${MAX_TASK_TEXT} characters`),
     hours: z.number({ invalid_type_error: "Enter hours as a number" }).min(0, "Hours can't be negative").max(24, "At most 24 hours").multipleOf(0.25, "Use quarter hours (e.g. 1.5 or 2.25)").nullable(),
     status: z.enum(TASK_STATUSES),
   })

@@ -15,7 +15,7 @@ import { saveDailyReport } from "@/lib/actions/daily-reports";
 import type { DayHint, ReportRow } from "@/lib/daily-reports";
 import { formatDate, formatDuration, WEEKDAYS, weekdayOf } from "@/lib/time";
 import { cn } from "@/lib/utils";
-import { blankTask, checkReportContent, fmtHours, MAX_TASKS, reportSchema, TASK_STATUS_META, TASK_STATUSES, totalHours, type ReportInput, type ReportValues } from "@/lib/validations/daily-reports";
+import { blankTask, checkReportContent, fmtHours, MAX_TASK_TEXT, MAX_TASKS, reportSchema, TASK_STATUS_META, TASK_STATUSES, totalHours, type ReportInput, type ReportValues } from "@/lib/validations/daily-reports";
 import { checkAnswers, type AnswerValue, type FormField, type ReportForm } from "@/lib/validations/report-forms";
 import { ReportBody } from "./report-body";
 
@@ -265,14 +265,16 @@ export function ReportComposer({ date, today, report, hint, form: reportForm }: 
               return (
                 <li key={f.id} className={cn("relative rounded-xl bg-surface shadow-card p-2.5 pl-4 transition-colors focus-within:border-line-strong sm:p-2 sm:pl-4", status === "BLOCKED" && "border-st-absent bg-st-absent-tint")}>
                   <span aria-hidden className={cn("absolute inset-y-2.5 left-1.5 w-1 rounded-full", TASK_STATUS_META[status].dot)} />
-                  <div className="grid grid-cols-[1fr_auto] gap-2 sm:grid-cols-[1fr_5.5rem_9.5rem_auto] sm:items-center">
-                    <Input
+                  <div className="grid grid-cols-[1fr_auto] gap-2 sm:grid-cols-[1fr_6.5rem_9.5rem_auto] sm:items-start">
+                    {/* Grows with the text; Enter starts a new line. */}
+                    <Textarea
                       {...register(`tasks.${i}.title`)}
-                      placeholder={i === 0 ? "e.g. Edited the client promo video" : "Another task"}
+                      placeholder={i === 0 ? "e.g. Edited the client promo video: colour pass, captions and the final export" : "Another task"}
                       aria-label={`Task ${i + 1}`}
                       aria-invalid={!!rowErr?.title}
-                      maxLength={200}
-                      className="col-span-2 h-11 border-0 bg-transparent px-1 shadow-none focus-visible:ring-0 sm:col-span-1 md:h-9"
+                      maxLength={MAX_TASK_TEXT}
+                      rows={2}
+                      className="col-span-2 field-sizing-content min-h-16 max-h-72 resize-none rounded-md border-0 bg-transparent px-1 py-2 text-m-body shadow-none focus-visible:ring-0 sm:col-span-1 md:min-h-18 md:text-body"
                     />
                     <div className="col-span-2 flex items-center gap-2 sm:contents">
                       <Controller
@@ -292,7 +294,7 @@ export function ReportComposer({ date, today, report, hint, form: reportForm }: 
                               value={field.value ?? ""}
                               onChange={(e) => field.onChange(e.target.value === "" ? null : Number(e.target.value))}
                               onBlur={field.onBlur}
-                              className="h-11 pr-6 tabular-nums md:h-9"
+                              className="h-11 pr-7 tabular-nums md:h-9"
                             />
                             <span className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-caption text-ink-3">h</span>
                           </div>

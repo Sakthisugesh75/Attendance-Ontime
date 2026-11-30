@@ -68,7 +68,7 @@ export function ReportBody({ report, workedMinutes, showReview = true }: { repor
               return (
                 <li key={i} className={cn("flex items-start gap-3 px-3 py-2.5", t.status === "BLOCKED" && "bg-st-absent-tint")}>
                   <Icon aria-hidden className={cn("mt-0.5 size-4 shrink-0", TASK_TONE[t.status].tile)} />
-                  <p className="min-w-0 flex-1 text-body break-words text-ink">{t.title}</p>
+                  <p className="min-w-0 flex-1 text-body break-words whitespace-pre-line text-ink">{t.title}</p>
                   <span className="flex shrink-0 items-center gap-2">
                     {t.hours !== null && <span className="text-caption text-ink-3 tabular-nums">{fmtHours(t.hours)}</span>}
                     <span className="sr-only">{TASK_STATUS_META[t.status].label}</span>
