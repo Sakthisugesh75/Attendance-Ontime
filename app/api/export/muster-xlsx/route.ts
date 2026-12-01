@@ -20,7 +20,7 @@ export async function GET(req: NextRequest) {
   // Same date handling as reports: defaults to this month, at most a year.
   const p = parseReportParams(Object.fromEntries(req.nextUrl.searchParams), istDate());
   try {
-    const [list, company] = await Promise.all([loadEmployeeDays({ from: p.from, to: p.to, department: p.dept, reach: guard.reach }), getSetting("company")]);
+    const [list, company] = await Promise.all([loadEmployeeDays({ from: p.from, to: p.to, department: p.dept, branch: p.branch, reach: guard.reach }), getSetting("company")]);
     const wb = buildMusterWorkbook(musterMonths(list, p.from, p.to), company.name);
     return fileResponse(await wb.xlsx.writeBuffer(), XLSX_TYPE, `muster_${periodSlug(p.from, p.to)}.xlsx`);
   } catch (err) {

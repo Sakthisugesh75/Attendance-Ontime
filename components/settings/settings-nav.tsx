@@ -1,4 +1,4 @@
-import { Building2, CalendarRange, ClipboardList, Clock, DatabaseBackup, FileText, MapPin, Network, Plane, SlidersHorizontal, Smartphone, type LucideIcon } from "lucide-react";
+import { Building2, CalendarRange, MapPinned, ClipboardList, Clock, DatabaseBackup, FileText, MapPin, Network, Plane, SlidersHorizontal, Smartphone, type LucideIcon } from "lucide-react";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { SETTINGS_TABS, type SettingsTab } from "@/lib/validations/settings";
@@ -9,6 +9,7 @@ const ICONS: Record<SettingsTab, LucideIcon> = {
   shifts: Clock,
   "leave-types": Plane,
   policies: SlidersHorizontal,
+  branches: MapPinned,
   punching: MapPin,
   organisation: Network,
   "report-forms": ClipboardList,
@@ -23,7 +24,8 @@ const HINTS: Record<SettingsTab, string> = {
   shifts: "Timings and thresholds",
   "leave-types": "Quotas and balances",
   policies: "WFH and permission caps",
-  punching: "Geofence and selfie",
+  branches: "Offices, locations, addresses",
+  punching: "Location check and selfie",
   organisation: "Departments, designations",
   "report-forms": "Daily report fields",
   exports: "Letterhead, signatures, columns",

@@ -8,6 +8,7 @@ import type { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { assignAccessRole } from "@/lib/access/assign";
+import { branchAssignError, type Scope } from "@/lib/access/permissions";
 import { recomputeRange } from "@/lib/attendance/service";
 import { writeAudit } from "@/lib/audit";
 import { nextEmployeeCode } from "@/lib/employees";
@@ -54,13 +55,15 @@ function uniqueError(err: unknown): EmployeeResult | null {
 // ---- Who may do what to whom ------------------------------------------------
 
 type RoleRow = { id: number; name: string; systemKey: string | null };
+/** A role being given to someone, with what's needed to check it. */
+type AssignRole = RoleRow & { scope: Scope; branches: { branchId: number }[] };
 type Account = { id: number; role: string; accessRoleId: number | null; accessRole: RoleRow | null } | null;
 
 class BadRole extends Error {}
 
 /** The role picked in the form (null = the built-in Employee role). */
-async function resolveRole(accessRoleId: number | null): Promise<RoleRow> {
-  const select = { id: true, name: true, systemKey: true } as const;
+async function resolveRole(accessRoleId: number | null): Promise<AssignRole> {
+  const select = { id: true, name: true, systemKey: true, scope: true, branches: { select: { branchId: true } } } as const;
   const role = accessRoleId
     ? await prisma.accessRole.findUnique({ where: { id: accessRoleId }, select })
     : await prisma.accessRole.findUnique({ where: { systemKey: "EMPLOYEE" }, select });
@@ -72,12 +75,14 @@ async function resolveRole(accessRoleId: number | null): Promise<RoleRow> {
  * Anyone with employees.manage may give the built-in Employee role; any other role needs
  * access.manage; the Super Admin role only a Super Admin can give.
  */
-function checkAssign(actor: SessionUser, role: RoleRow) {
+function checkAssign(actor: SessionUser, role: AssignRole) {
   if (role.systemKey === "SUPER_ADMIN") {
     if (!actor.isSuperAdmin) throw new Forbidden("Only a Super Admin can give someone the Super Admin role.");
   } else if (role.systemKey !== "EMPLOYEE" && !hasPermission(actor, "access.manage")) {
     throw new Forbidden("Only people who can manage access can give a role other than Employee.");
   }
+  const branchError = branchAssignError(actor.isSuperAdmin ? null : actor.branchIds, { scope: role.scope, branchIds: role.branches.map((b) => b.branchId) });
+  if (branchError) throw new Forbidden(branchError);
 }
 
 /** A sign-in with more than the built-in Employee role. */
@@ -122,7 +127,23 @@ async function validateRefs(v: EmployeeValues, selfId?: number) {
   return null;
 }
 
-const snapshot = (e: { fullName: string; phone: string | null; email: string | null; dateOfBirth: Date | null; joiningDate: Date; exitDate: Date | null; status: string; managerId: number | null; departmentId: number | null; designationId: number | null; reportRequired: boolean | null }) => ({
+/**
+ * The home branch (default: the main branch) and the extra branches they may punch at, checked:
+ * active branches only, and a branch-limited HR user can only use their own branches.
+ */
+async function resolveBranches(v: EmployeeValues, actor: SessionUser, current: number | null = null): Promise<{ branchId: number | null; punchBranchIds: number[] } | EmployeeResult> {
+  const active = await prisma.branch.findMany({ where: { active: true }, select: { id: true, isMain: true } });
+  if (!active.length) return { branchId: current, punchBranchIds: [] };
+  const branchId = v.branchId ?? current ?? active.find((b) => b.isMain)?.id ?? active[0]!.id;
+  // Keeping someone in the branch they're already in is fine even if it was switched off later.
+  if (!active.some((b) => b.id === branchId) && branchId !== current) return fail("Pick a branch from the list.", "branchId");
+  if (actor.branchIds && !actor.branchIds.includes(branchId)) return fail("Pick one of your branches.", "branchId");
+  const punchBranchIds = [...new Set(v.punchBranchIds)].filter((id) => id !== branchId && active.some((b) => b.id === id));
+  return { branchId, punchBranchIds };
+}
+const isFailure = (r: unknown): r is Extract<EmployeeResult, { ok: false }> => typeof r === "object" && r !== null && "ok" in r && (r as { ok: boolean }).ok === false;
+
+const snapshot = (e: { fullName: string; phone: string | null; email: string | null; dateOfBirth: Date | null; joiningDate: Date; exitDate: Date | null; status: string; managerId: number | null; departmentId: number | null; designationId: number | null; reportRequired: boolean | null; branchId?: number | null }) => ({
   fullName: e.fullName,
   phone: e.phone,
   email: e.email,
@@ -133,6 +154,7 @@ const snapshot = (e: { fullName: string; phone: string | null; email: string | n
   managerId: e.managerId,
   departmentId: e.departmentId,
   designationId: e.designationId,
+  branchId: e.branchId ?? null,
   reportRequired: e.reportRequired,
 });
 
@@ -149,6 +171,9 @@ export async function createEmployee(input: EmployeeInput): Promise<EmployeeResu
     if (reach && (!v.managerId || !reach.includes(v.managerId))) return fail("Pick a reporting manager from your team.", "managerId");
     const refError = await validateRefs(v);
     if (refError) return refError;
+    const branches = await resolveBranches(v, actor);
+    if (isFailure(branches)) return branches;
+    const { branchId, punchBranchIds } = branches as { branchId: number | null; punchBranchIds: number[] };
 
     const password = v.login.enabled ? tempPassword() : undefined;
     const employee = await prisma.$transaction(async (tx) => {
@@ -181,10 +206,12 @@ export async function createEmployee(input: EmployeeInput): Promise<EmployeeResu
           departmentId,
           designationId,
           userId: user?.id ?? null,
+          branchId,
+          punchBranches: { create: punchBranchIds.map((id) => ({ branchId: id })) },
           shifts: { create: { shiftId: v.shiftId, effectiveFrom: ymdToDb(v.joiningDate) } },
         },
       });
-      await writeAudit({ actorId: actor.id, action: "CREATE", entity: "Employee", entityId: created.id, after: { ...snapshot(created), code: created.code, shiftId: v.shiftId, login: role?.name ?? null } }, tx);
+      await writeAudit({ actorId: actor.id, action: "CREATE", entity: "Employee", entityId: created.id, after: { ...snapshot(created), code: created.code, shiftId: v.shiftId, punchBranchIds, login: role?.name ?? null } }, tx);
       return created;
     });
 
@@ -212,7 +239,11 @@ export async function updateEmployee(id: number, input: EmployeeInput): Promise<
 
     const before = await prisma.employee.findFirst({
       where: { id, deletedAt: null },
-      include: { user: { include: { accessRole: { select: { id: true, name: true, systemKey: true } } } }, shifts: { orderBy: { effectiveFrom: "desc" } } },
+      include: {
+        user: { include: { accessRole: { select: { id: true, name: true, systemKey: true } } } },
+        shifts: { orderBy: { effectiveFrom: "desc" } },
+        punchBranches: { select: { branchId: true } },
+      },
     });
     if (!before) return fail("This employee no longer exists.");
     checkSuperAdminAccount(actor, before.user);
@@ -229,6 +260,10 @@ export async function updateEmployee(id: number, input: EmployeeInput): Promise<
     const afterLogin = role ? role.name : before.user ? "DISABLED" : null;
     const refError = await validateRefs(v, id);
     if (refError) return refError;
+    const branches = await resolveBranches(v, actor, before.branchId);
+    if (isFailure(branches)) return branches;
+    const { branchId, punchBranchIds } = branches as { branchId: number | null; punchBranchIds: number[] };
+    const beforePunchBranches = before.punchBranches.map((p) => p.branchId).sort((a, b) => a - b);
 
     const today = istDate();
     const current = before.shifts.find((s) => dbToYmd(s.effectiveFrom) <= today && (!s.effectiveTo || dbToYmd(s.effectiveTo) >= today)) ?? before.shifts[0];
@@ -283,8 +318,11 @@ export async function updateEmployee(id: number, input: EmployeeInput): Promise<
           departmentId,
           designationId,
           userId,
+          branchId,
         },
       });
+      await tx.employeePunchBranch.deleteMany({ where: { employeeId: id } });
+      if (punchBranchIds.length) await tx.employeePunchBranch.createMany({ data: punchBranchIds.map((b) => ({ employeeId: id, branchId: b })) });
 
       if (shiftFrom) {
         // Close the running assignment the day before and start the new one; drop any that started later.
@@ -307,8 +345,8 @@ export async function updateEmployee(id: number, input: EmployeeInput): Promise<
           action: "UPDATE",
           entity: "Employee",
           entityId: id,
-          before: { ...snapshot(before), shiftId: current?.shiftId ?? null, login: beforeLogin },
-          after: { ...snapshot(after), shiftId: v.shiftId, shiftFrom, login: afterLogin },
+          before: { ...snapshot(before), shiftId: current?.shiftId ?? null, punchBranchIds: beforePunchBranches, login: beforeLogin },
+          after: { ...snapshot(after), shiftId: v.shiftId, shiftFrom, punchBranchIds: [...punchBranchIds].sort((a, b) => a - b), login: afterLogin },
         },
         tx,
       );
@@ -319,6 +357,8 @@ export async function updateEmployee(id: number, input: EmployeeInput): Promise<
       dbToYmd(before.joiningDate) !== v.joiningDate ? [dbToYmd(before.joiningDate), v.joiningDate].sort()[0]! : null,
       (before.exitDate ? dbToYmd(before.exitDate) : "") !== v.exitDate ? [before.exitDate ? dbToYmd(before.exitDate) : today, v.exitDate || today].sort()[0]! : null,
       shiftFrom,
+      // Moving branch changes which holidays apply from today on (stored past days stay as they were).
+      before.branchId !== branchId ? today : null,
     ]
       .filter((d): d is string => !!d)
       .sort()[0];
@@ -437,6 +477,7 @@ export async function purgeEmployee(id: number, confirmCode: string): Promise<Em
         await tx.asset.updateMany({ where: { employeeId: id }, data: { employeeId: null, status: "AVAILABLE", assignedAt: null } });
         await tx.assetEvent.updateMany({ where: { employeeId: id }, data: { employeeId: null } });
         await tx.employee.updateMany({ where: { managerId: id }, data: { managerId: null } });
+        await tx.employeePunchBranch.deleteMany({ where: { employeeId: id } });
         await tx.employee.delete({ where: { id } });
 
         if (e.userId) {

@@ -1,5 +1,6 @@
 import { PageHeader } from "@/components/layout/page-header";
 import { BackupSection } from "@/components/settings/backup-section";
+import { BranchesSection } from "@/components/settings/branches-section";
 import { MobileAppSection } from "@/components/settings/mobile-app-section";
 import { ExportFormatSection } from "@/components/settings/export-format-section";
 import { ReportFormsSection } from "@/components/settings/report-forms-section";
@@ -15,7 +16,7 @@ import { ShiftsSection } from "@/components/settings/shifts-section";
 import { WorkingWeekSection } from "@/components/settings/working-week-section";
 import { requirePermission } from "@/lib/session";
 import { SETTINGS_TABS, settingsTabSchema, type SettingsTab } from "@/lib/validations/settings";
-import { companyData, exportFormatData, reportFormsData, leaveTypesData, organisationData, policiesData, punchingData, shiftsData, workingWeekData } from "./data";
+import { branchesData, companyData, exportFormatData, reportFormsData, leaveTypesData, organisationData, policiesData, punchingData, shiftsData, workingWeekData } from "./data";
 
 export const metadata = { title: "Settings" };
 
@@ -45,6 +46,8 @@ async function Section({ tab, isSuperAdmin }: { tab: SettingsTab; isSuperAdmin: 
       return <LeaveTypesSection data={await leaveTypesData()} />;
     case "policies":
       return <PoliciesSection caps={await policiesData()} />;
+    case "branches":
+      return <BranchesSection branches={await branchesData()} />;
     case "punching":
       return <PunchingSection values={await punchingData()} />;
     case "organisation": {

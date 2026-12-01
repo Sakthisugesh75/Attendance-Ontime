@@ -44,7 +44,7 @@ test("an employee writes today's report with tasks, hours and a blocker", async 
 
   // Nothing filled in: the form asks for a task or a summary.
   await form.getByRole("button", { name: "Send report" }).click();
-  await expect(form.getByText("Add at least one task or a short summary of the day")).toBeVisible();
+  await expect(form.getByText(/Add at least one task or a short summary/)).toBeVisible();
 
   await form.getByLabel("Task 1", { exact: true }).fill("Prepared the vendor payment sheet");
   await form.getByLabel("Hours for task 1").fill("2.5");
@@ -61,7 +61,7 @@ test("an employee writes today's report with tasks, hours and a blocker", async 
   await expect(form.getByText("Use quarter hours (e.g. 1.5 or 2.25)")).toBeVisible();
   await form.getByLabel("Hours for task 1").fill("2.5");
 
-  await form.getByLabel("Tomorrow's plan").fill("Close the October reimbursements");
+  await form.getByLabel("Plan for tomorrow").fill("Close the October reimbursements");
   await form.getByLabel("Blockers").fill("Waiting on the courier's invoice");
   await form.getByRole("button", { name: "Send report" }).click();
   await expect(page.getByText("Report sent")).toBeVisible();
@@ -165,4 +165,33 @@ test("exports: HR downloads Excel, employees can't; the reminder cron needs the 
   expect(body.date).toBe(today);
   // Anitha already sent today's report, so she is never reminded.
   expect((body.reminded as { name: string }[]).some((p) => p.name === "Anitha Raman")).toBe(false);
+});
+
+test("Reports → Daily report history: HR reads past reports with the reviewer's note, filters and exports", async ({ page }) => {
+  const hr = await switchTo(page, "hr@example.com", "Hr@12345");
+  // Reached from the Daily reports page: History opens the last 30 days.
+  await hr.goto("/daily-reports");
+  await hr.getByRole("link", { name: "History" }).click();
+  await hr.waitForURL(/report=daily-reports/);
+  await expect(hr.getByRole("navigation", { name: "Reports" }).getByRole("button", { name: "Daily report history" })).toHaveAttribute("aria-current", "page");
+  await expect(hr.getByRole("heading", { name: "Daily report history" })).toBeVisible();
+
+  const list = hr.getByTestId("report-history-admin");
+  await expect(list).toContainText("Anitha Raman");
+  // Open today's report: the whole report and the reviewer's comment from the review test above.
+  await list.getByRole("button", { name: /Anitha Raman.*Prepared and checked the vendor payment sheet/ }).click();
+  await expect(list).toContainText("Close the October reimbursements");
+  await expect(list).toContainText("Chase the courier first thing tomorrow");
+
+  // Another department: nothing to show.
+  await hr.getByRole("combobox", { name: "Department" }).click();
+  await hr.getByRole("option", { name: "Creative" }).click();
+  await expect(hr.getByText("No daily reports")).toBeVisible();
+
+  // The export carries the same filters.
+  const href = await hr.getByRole("link", { name: "Export Excel" }).getAttribute("href");
+  expect(href).toContain("dept=");
+  const res = await hr.request.get(href!);
+  expect(res.status()).toBe(200);
+  expect(res.headers()["content-type"]).toContain("spreadsheetml");
 });

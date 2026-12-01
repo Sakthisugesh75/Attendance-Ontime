@@ -4,6 +4,12 @@ import { REPORT_KEYS, REPORT_META, type ReportKey } from "./definitions";
 
 const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 export const PAGE_SIZE = 25;
+/**
+ * Reports → "Daily report history": daily work reports, not attendance, so it isn't one of
+ * REPORT_KEYS (no column table or PDF); the page and view handle it separately.
+ */
+export const HISTORY_REPORT = "daily-reports" as const;
+export const HISTORY_META = { title: "Daily report history", description: "Everyone's daily work reports for the period, newest first, with the reviewer's comments." };
 /** Longest range a report covers (a year and a day, so a full leap year fits). */
 export const MAX_RANGE_DAYS = 366;
 
@@ -12,6 +18,7 @@ const raw = z.object({
   from: ymd.optional().catch(undefined),
   to: ymd.optional().catch(undefined),
   dept: z.coerce.number().int().positive().optional().catch(undefined),
+  branch: z.coerce.number().int().positive().optional().catch(undefined),
   emp: z
     .string()
     .optional()
@@ -27,6 +34,8 @@ export interface ReportParams {
   from: string;
   to: string;
   dept: number | null;
+  /** Home branch filter (null = every branch in reach) */
+  branch: number | null;
   emp: number[];
   sort: string;
   dir: "asc" | "desc";
@@ -45,7 +54,7 @@ export function parseReportParams(input: Record<string, string | string[] | unde
   if (from > to) [from, to] = [to, from];
   if (addDays(from, MAX_RANGE_DAYS - 1) < to) to = addDays(from, MAX_RANGE_DAYS - 1);
   const meta = REPORT_META[p.report];
-  return { report: p.report, from, to, dept: p.dept ?? null, emp: p.emp, sort: p.sort ?? meta.defaultSort, dir: p.dir ?? meta.defaultDir, page: p.page };
+  return { report: p.report, from, to, dept: p.dept ?? null, branch: p.branch ?? null, emp: p.emp, sort: p.sort ?? meta.defaultSort, dir: p.dir ?? meta.defaultDir, page: p.page };
 }
 
 /** "2026-10" for a whole calendar month, otherwise "2026-10-01_2026-10-15". */
@@ -61,6 +70,7 @@ export function reportQuery(p: Partial<ReportParams>): string {
   if (p.from) q.set("from", p.from);
   if (p.to) q.set("to", p.to);
   if (p.dept) q.set("dept", String(p.dept));
+  if (p.branch) q.set("branch", String(p.branch));
   if (p.emp?.length) q.set("emp", p.emp.join(","));
   if (p.sort) q.set("sort", p.sort);
   if (p.dir) q.set("dir", p.dir);

@@ -33,6 +33,10 @@ export const employeeSchema = z
     exitDate: optionalYmd,
     status: z.enum(["ACTIVE", "ON_NOTICE", "EXITED"]),
     managerId: z.number().int().positive().nullable(),
+    /** Home branch (null only before any branch exists) */
+    branchId: z.number().int().positive().nullable().default(null),
+    /** Other branches they may punch at */
+    punchBranchIds: z.array(z.number().int().positive()).max(200).default([]),
     /** Daily report: follow the sign-in role, or always / never for this person. */
     reportRequired: z.enum(["ROLE", "YES", "NO"]).default("ROLE"),
     shiftId: z.number().int().positive({ message: "Pick a shift" }),
@@ -67,6 +71,7 @@ export const employeeListParams = z.object({
   q: z.string().trim().max(100).catch(""),
   status: z.enum(["ALL", "ACTIVE", "ON_NOTICE", "EXITED", "REMOVED"]).catch("ALL"),
   department: z.coerce.number().int().positive().optional().catch(undefined),
+  branch: z.coerce.number().int().positive().optional().catch(undefined),
   sort: z.enum(["name", "code", "joined"]).catch("name"),
   dir: z.enum(["asc", "desc"]).catch("asc"),
   page: z.coerce.number().int().min(1).catch(1),

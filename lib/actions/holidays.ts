@@ -1,6 +1,7 @@
 "use server";
 
 import { Prisma, type Holiday } from "@prisma/client";
+import { holidayClash, type BranchHoliday } from "@/lib/branch-rules";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { recomputeRange } from "@/lib/attendance/service";
@@ -14,7 +15,20 @@ export type HolidayResult = { ok: true; message: string } | { ok: false; error: 
 
 const fail = (error: string, field?: string): HolidayResult => ({ ok: false, error, field });
 
-const snapshot = (h: Holiday) => ({ date: dbToYmd(h.date), name: h.name, type: h.type, isDeclared: h.isDeclared });
+const snapshot = (h: Holiday, branchIds: number[]) => ({ date: dbToYmd(h.date), name: h.name, type: h.type, isDeclared: h.isDeclared, branches: branchIds.length ? branchIds : "all" });
+
+/** Holidays on these dates, with the branches each covers. */
+async function holidaysOn(dates: string[]): Promise<BranchHoliday[]> {
+  const rows = await prisma.holiday.findMany({ where: { date: { in: dates.map(ymdToDb) } }, include: { branches: { select: { branchId: true } } } });
+  return rows.map((h) => ({ id: h.id, date: dbToYmd(h.date), name: h.name, branchIds: h.branches.map((b) => b.branchId) }));
+}
+
+/** Only branches that exist (a stale form could send a deleted one). */
+async function validBranchIds(ids: number[]): Promise<number[]> {
+  if (!ids.length) return [];
+  const rows = await prisma.branch.findMany({ where: { id: { in: [...new Set(ids)] } }, select: { id: true } });
+  return rows.map((r) => r.id).sort((a, b) => a - b);
+}
 
 /** Re-stores the day for everyone employed on it (holiday vs absent / weekly off). Future days are skipped. */
 async function recomputeDate(ymd: string) {
@@ -61,8 +75,14 @@ export async function createHoliday(input: NewHolidayInput): Promise<HolidayResu
     if (!parsed.success) return fail(parsed.error.issues[0]!.message, String(parsed.error.issues[0]!.path[0] ?? ""));
     const v = parsed.data;
     const dates = holidayDates(v.date, v.toDate);
-    const taken = await prisma.holiday.findMany({ where: { date: { in: dates.map(ymdToDb) } } });
-    const takenOn = new Map(taken.map((h) => [dbToYmd(h.date), h.name]));
+    const branchIds = await validBranchIds(v.branchIds);
+    const taken = await holidaysOn(dates);
+    // A day is taken when a holiday there already covers one of these branches.
+    const takenOn = new Map<string, string>();
+    for (const d of dates) {
+      const clash = holidayClash(taken, { date: d, name: v.name, branchIds });
+      if (clash) takenOn.set(d, clash.name);
+    }
     const free = dates.filter((d) => !takenOn.has(d));
     if (!free.length) {
       if (dates.length === 1) return fail(`${formatDate(v.date)} is already ${takenOn.get(v.date)}.`, "date");
@@ -71,8 +91,10 @@ export async function createHoliday(input: NewHolidayInput): Promise<HolidayResu
 
     await prisma.$transaction(async (tx) => {
       for (const d of free) {
-        const h = await tx.holiday.create({ data: { date: ymdToDb(d), name: v.name, type: v.type, isDeclared: v.isDeclared } });
-        await writeAudit({ actorId: actor.id, action: "CREATE", entity: "Holiday", entityId: h.id, after: { ...snapshot(h), ...(dates.length > 1 && { range: `${v.date} to ${v.toDate}` }) } }, tx);
+        const h = await tx.holiday.create({
+          data: { date: ymdToDb(d), name: v.name, type: v.type, isDeclared: v.isDeclared, branches: { create: branchIds.map((branchId) => ({ branchId })) } },
+        });
+        await writeAudit({ actorId: actor.id, action: "CREATE", entity: "Holiday", entityId: h.id, after: { ...snapshot(h, branchIds), ...(dates.length > 1 && { range: `${v.date} to ${v.toDate}` }) } }, tx);
       }
     });
     for (const d of free) await recomputeDate(d);
@@ -94,14 +116,19 @@ export async function updateHoliday(id: number, input: HolidayInput): Promise<Ho
     const parsed = holidaySchema.safeParse(input);
     if (!parsed.success) return fail(parsed.error.issues[0]!.message, String(parsed.error.issues[0]!.path[0] ?? ""));
     const v = parsed.data;
-    const before = await prisma.holiday.findUnique({ where: { id } });
+    const before = await prisma.holiday.findUnique({ where: { id }, include: { branches: { select: { branchId: true } } } });
     if (!before) return fail("This holiday no longer exists.");
-    const clash = await prisma.holiday.findUnique({ where: { date: ymdToDb(v.date) } });
-    if (clash && clash.id !== id) return fail(`${formatDate(v.date)} is already ${clash.name}.`, "date");
+    const branchIds = await validBranchIds(v.branchIds);
+    const clash = holidayClash(await holidaysOn([v.date]), { id, date: v.date, name: v.name, branchIds });
+    if (clash) return fail(`${formatDate(v.date)} is already ${clash.name}${clash.branchIds.length ? " for some of these branches" : ""}.`, "date");
 
     const after = await prisma.$transaction(async (tx) => {
-      const h = await tx.holiday.update({ where: { id }, data: { date: ymdToDb(v.date), name: v.name, type: v.type, isDeclared: v.isDeclared } });
-      await writeAudit({ actorId: actor.id, action: "UPDATE", entity: "Holiday", entityId: id, before: snapshot(before), after: snapshot(h) }, tx);
+      await tx.holidayBranch.deleteMany({ where: { holidayId: id } });
+      const h = await tx.holiday.update({
+        where: { id },
+        data: { date: ymdToDb(v.date), name: v.name, type: v.type, isDeclared: v.isDeclared, branches: { create: branchIds.map((branchId) => ({ branchId })) } },
+      });
+      await writeAudit({ actorId: actor.id, action: "UPDATE", entity: "Holiday", entityId: id, before: snapshot(before, before.branches.map((b) => b.branchId)), after: snapshot(h, branchIds) }, tx);
       return h;
     });
     const oldDate = dbToYmd(before.date);
@@ -116,11 +143,13 @@ export async function deleteHoliday(id: number): Promise<HolidayResult> {
   return guarded("deleteHoliday", async () => {
     const actor = await actionUser("holidays.manage");
     z.number().int().positive().parse(id);
-    const before = await prisma.holiday.findUnique({ where: { id } });
+    const before = await prisma.holiday.findUnique({ where: { id }, include: { branches: { select: { branchId: true } } } });
     if (!before) return fail("This holiday no longer exists.");
     await prisma.$transaction(async (tx) => {
+      // Remove its branch links first: not every MySQL install enforces the cascade.
+      await tx.holidayBranch.deleteMany({ where: { holidayId: id } });
       await tx.holiday.delete({ where: { id } });
-      await writeAudit({ actorId: actor.id, action: "DELETE", entity: "Holiday", entityId: id, before: snapshot(before) }, tx);
+      await writeAudit({ actorId: actor.id, action: "DELETE", entity: "Holiday", entityId: id, before: snapshot(before, before.branches.map((b) => b.branchId)) }, tx);
     });
     await recomputeDate(dbToYmd(before.date));
     revalidate();

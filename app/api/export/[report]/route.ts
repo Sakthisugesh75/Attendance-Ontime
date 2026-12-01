@@ -22,7 +22,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ repo
 
   try {
     const result = await runReport(p, guard.reach);
-    const header = await exportHeader(result.title, p.from, p.to);
+    const header = await exportHeader(result.title, p.from, p.to, { branchId: p.branch ?? guard.ownBranch });
     const columns = await visibleColumns(report, result.columns);
     const filename = `${report}_${periodSlug(p.from, p.to)}.${format}`;
     if (format === "pdf") {

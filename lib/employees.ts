@@ -25,6 +25,7 @@ export async function listEmployees(params: EmployeeListParams, reach: number[] 
     ...inReach,
     ...(params.status !== "ALL" && params.status !== "REMOVED" && { status: params.status }),
     ...(params.department && { departmentId: params.department }),
+    ...(params.branch && { branchId: params.branch }),
     ...(params.q && {
       OR: [
         { fullName: { contains: params.q } },
@@ -46,6 +47,7 @@ export async function listEmployees(params: EmployeeListParams, reach: number[] 
       include: {
         department: true,
         designation: true,
+        branch: { select: { name: true } },
         manager: { select: { id: true, fullName: true } },
         user: { select: { isActive: true, accessRole: { select: { name: true } } } },
       },
@@ -74,6 +76,7 @@ export async function listEmployees(params: EmployeeListParams, reach: number[] 
       email: e.email,
       department: e.department?.name ?? null,
       designation: e.designation?.name ?? null,
+      branch: e.branch?.name ?? null,
       manager: e.manager?.fullName ?? null,
       joiningDate: dbToYmd(e.joiningDate),
       exitDate: e.exitDate ? dbToYmd(e.exitDate) : null,
@@ -93,7 +96,7 @@ export type EmployeeRow = Awaited<ReturnType<typeof listEmployees>>["rows"][numb
  * team-scoped user can only place people inside their own team.
  */
 export async function employeeFormOptions(excludeId?: number, reach: number[] | null = null) {
-  const [departments, designations, managers, shifts, roles] = await Promise.all([
+  const [departments, designations, managers, shifts, roles, branches] = await Promise.all([
     prisma.department.findMany({ orderBy: { name: "asc" } }),
     prisma.designation.findMany({ orderBy: { name: "asc" } }),
     prisma.employee.findMany({
@@ -103,6 +106,7 @@ export async function employeeFormOptions(excludeId?: number, reach: number[] | 
     }),
     prisma.shift.findMany({ orderBy: [{ isDefault: "desc" }, { name: "asc" }], include: { days: { orderBy: { weekday: "asc" } } } }),
     prisma.accessRole.findMany({ select: { id: true, name: true, description: true, systemKey: true }, orderBy: { name: "asc" } }),
+    prisma.branch.findMany({ where: { active: true }, orderBy: [{ isMain: "desc" }, { name: "asc" }], select: { id: true, name: true, isMain: true } }),
   ]);
   // Built-in roles first (Employee, HR / Manager, Super Admin), then custom roles by name.
   const order = (k: string | null) => (k === "EMPLOYEE" ? 0 : k === "HR" ? 1 : k === "SUPER_ADMIN" ? 2 : 3);
@@ -111,6 +115,8 @@ export async function employeeFormOptions(excludeId?: number, reach: number[] | 
     departments: departments.map((d) => d.name),
     designations: designations.map((d) => d.name),
     managers,
+    /** Active branches, main first */
+    branches,
     shifts: shifts.map((s) => ({
       id: s.id,
       name: s.name,
@@ -134,6 +140,8 @@ export async function getEmployee(id: number) {
       department: true,
       designation: true,
       manager: { select: { id: true, fullName: true, code: true } },
+      branch: { select: { id: true, name: true } },
+      punchBranches: { select: { branch: { select: { id: true, name: true } } } },
       reports: { where: { deletedAt: null }, select: { id: true, fullName: true, code: true }, orderBy: { fullName: "asc" } },
       user: {
         select: {
@@ -170,6 +178,9 @@ export async function getEmployee(id: number) {
     status: e.status,
     manager: e.manager,
     managerId: e.managerId,
+    branch: e.branch,
+    branchId: e.branchId,
+    punchBranches: e.punchBranches.map((p) => p.branch),
     reportRequired: e.reportRequired,
     reports: e.reports,
     user: e.user,

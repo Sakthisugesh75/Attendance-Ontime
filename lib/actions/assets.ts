@@ -6,7 +6,7 @@ import { z } from "zod";
 import { writeAudit } from "@/lib/audit";
 import { notifyUsers } from "@/lib/notifications";
 import { prisma } from "@/lib/prisma";
-import { actionUser, Forbidden, type SessionUser } from "@/lib/session";
+import { actionUser, canReachEmployee, Forbidden, type SessionUser } from "@/lib/session";
 import { formatDate, istDate, ymdToDb } from "@/lib/time";
 import { assetSchema, assignSchema, CONDITION_LABEL, returnSchema, statusSchema, type AssetInput } from "@/lib/validations/assets";
 
@@ -32,6 +32,13 @@ async function guarded(name: string, fn: (actor: SessionUser) => Promise<AssetRe
   }
 }
 
+/**
+ * Anything tied to a person (handing over, taking back, editing what someone holds) needs that
+ * person in the manager's reach: a team- or branch-limited manager only works with their people.
+ */
+const OUTSIDE = "This asset is with someone outside your team.";
+const reaches = (actor: SessionUser, employeeId: number | null) => (employeeId === null ? Promise.resolve(true) : canReachEmployee(actor, employeeId));
+
 const event = (tx: Prisma.TransactionClient, actor: SessionUser, assetId: number, action: string, extra: { employeeId?: number | null; condition?: Prisma.AssetEventCreateManyInput["condition"]; note?: string } = {}) =>
   tx.assetEvent.create({ data: { assetId, action, actorId: actor.id, actorName: actor.name, employeeId: extra.employeeId ?? null, condition: extra.condition ?? null, note: extra.note ?? "" } });
 
@@ -42,6 +49,7 @@ export async function saveAsset(id: number | null, input: AssetInput): Promise<A
     const data = { ...v, serialNo: v.serialNo || null, purchaseDate: v.purchaseDate ? ymdToDb(v.purchaseDate) : null };
     const before = id ? await prisma.asset.findUnique({ where: { id } }) : null;
     if (id && !before) return fail("This asset no longer exists.");
+    if (before && !(await reaches(actor, before.employeeId))) return fail(OUTSIDE);
     await prisma.$transaction(async (tx) => {
       const a = id ? await tx.asset.update({ where: { id }, data }) : await tx.asset.create({ data });
       await event(tx, actor, a.id, id ? "UPDATED" : "CREATED", { condition: v.condition });
@@ -57,6 +65,8 @@ export async function assignAsset(id: number, input: { employeeId: number; date:
     z.number().int().positive().parse(id);
     const v = assignSchema.parse(input);
     if (v.date > istDate()) return fail("The hand-over date can't be in the future.", "date");
+    // Checked before the person is looked up, so the reply never reveals who exists elsewhere.
+    if (!(await reaches(actor, v.employeeId))) return fail("Pick an employee from your team.", "employeeId");
     const [asset, emp] = await Promise.all([
       prisma.asset.findUnique({ where: { id } }),
       prisma.employee.findFirst({ where: { id: v.employeeId, deletedAt: null }, select: { id: true, fullName: true, userId: true } }),
@@ -88,6 +98,7 @@ export async function returnAsset(id: number, input: { condition: string; next: 
     const v = returnSchema.parse(input);
     const asset = await prisma.asset.findUnique({ where: { id }, include: { employee: { select: { fullName: true } } } });
     if (!asset || asset.status !== "ASSIGNED") return fail("This asset isn't with anyone.");
+    if (!(await reaches(actor, asset.employeeId))) return fail(OUTSIDE);
     if (v.condition === "DAMAGED" && v.next === "AVAILABLE") return fail("A damaged asset should go for repair or be retired.", "next");
     await prisma.$transaction(async (tx) => {
       await tx.asset.update({ where: { id }, data: { status: v.next, condition: v.condition, employeeId: null, assignedAt: null } });

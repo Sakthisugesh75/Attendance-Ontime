@@ -198,3 +198,29 @@ export async function reportFormsData() {
   return { forms, designations, departments };
 }
 export type ReportFormsData = Awaited<ReturnType<typeof reportFormsData>>;
+
+/** Settings → Branches: every branch with what uses it (people, branch-only holidays, limited roles). */
+export async function branchesData() {
+  const branches = await prisma.branch.findMany({
+    orderBy: [{ isMain: "desc" }, { active: "desc" }, { name: "asc" }],
+    include: {
+      _count: { select: { holidays: true, roles: true } },
+      employees: { where: { deletedAt: null, status: { not: "EXITED" } }, select: { id: true } },
+    },
+  });
+  return branches.map((b) => ({
+    id: b.id,
+    name: b.name,
+    code: b.code ?? "",
+    address: b.address,
+    lat: b.lat,
+    lng: b.lng,
+    radiusMeters: b.radiusMeters,
+    isMain: b.isMain,
+    active: b.active,
+    people: b.employees.length,
+    holidays: b._count.holidays,
+    roles: b._count.roles,
+  }));
+}
+export type BranchRow = Awaited<ReturnType<typeof branchesData>>[number];

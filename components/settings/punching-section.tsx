@@ -1,31 +1,27 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Camera, Crosshair, ExternalLink, Loader2, MapPin } from "lucide-react";
+import { Camera, MapPin } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useTransition } from "react";
 import { Controller, useForm, type FieldPath } from "react-hook-form";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { savePunching } from "@/lib/actions/settings";
-import { cn } from "@/lib/utils";
 import { punchingFormSchema, type PunchingFormInput } from "@/lib/validations/settings";
 import { SaveBar } from "./save-bar";
-import { NumberField, SettingsCard, SettingsSection } from "./section";
+import { SettingsCard, SettingsSection } from "./section";
 
 type Values = { geofence: { enabled: boolean; lat: number; lng: number; radiusMeters: number }; punch: { selfieRequired: boolean } };
 
 export function PunchingSection({ values }: { values: Values }) {
   const router = useRouter();
   const [pending, start] = useTransition();
-  const [locating, setLocating] = useState(false);
   const form = useForm<PunchingFormInput>({ resolver: zodResolver(punchingFormSchema), values });
-  const { register, control, formState, watch, setValue } = form;
-  const errors = formState.errors;
+  const { control, formState, watch } = form;
   const enabled = watch("geofence.enabled");
-  const lat = Number(watch("geofence.lat"));
-  const lng = Number(watch("geofence.lng"));
 
   const onSubmit = form.handleSubmit((v) =>
     start(async () => {
@@ -41,32 +37,11 @@ export function PunchingSection({ values }: { values: Values }) {
     }),
   );
 
-  const fillMyLocation = () => {
-    if (!("geolocation" in navigator)) {
-        toast.error("This browser can't share its location.");
-        return;
-      }
-    setLocating(true);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setLocating(false);
-        setValue("geofence.lat", Number(pos.coords.latitude.toFixed(6)), { shouldDirty: true, shouldValidate: true });
-        setValue("geofence.lng", Number(pos.coords.longitude.toFixed(6)), { shouldDirty: true, shouldValidate: true });
-        toast.success(`Location set (accuracy about ${Math.round(pos.coords.accuracy)} m)`);
-      },
-      (err) => {
-        setLocating(false);
-        toast.error(err.code === err.PERMISSION_DENIED ? "Location permission was denied." : "Couldn't get your location. Try again outdoors or enter it by hand.");
-      },
-      { enableHighAccuracy: true, timeout: 15_000, maximumAge: 0 },
-    );
-  };
-
   return (
     <form id="punching-form" onSubmit={onSubmit} noValidate className="space-y-8">
       <SettingsSection
-        title="Office geofence"
-        description="When on, punches must come from within the radius of the office (plus up to 100 m of GPS accuracy). Approved WFH and on-duty days skip the check."
+        title="Location check"
+        description="When on, punches must come from within the radius of a branch office the person may punch at (plus up to 100 m of GPS accuracy). Approved WFH and on-duty days skip the check."
       >
         <SettingsCard>
           <label className="flex items-start justify-between gap-4">
@@ -76,40 +51,19 @@ export function PunchingSection({ values }: { values: Values }) {
               </span>
               <span>
                 <span className="block text-body font-medium">Restrict punching to the office</span>
-                <span className="block text-caption text-ink-3">{enabled ? "On: punches outside the radius are refused." : "Off: staff can punch from anywhere."}</span>
+                <span className="block text-caption text-ink-3">{enabled ? "On: punches away from the allowed branch offices are refused." : "Off: staff can punch from anywhere."}</span>
               </span>
             </span>
             <Controller control={control} name="geofence.enabled" render={({ field }) => <Switch aria-label="Restrict punching to the office" checked={field.value} onCheckedChange={field.onChange} />} />
           </label>
 
-          <div className={cn("space-y-5 border-t border-line pt-5", !enabled && "[&_label]:text-ink-3")}>
-            <div className="grid gap-5 sm:grid-cols-2">
-              <NumberField id="geo-lat" label="Latitude" step="any" inputMode="decimal" error={errors.geofence?.lat?.message} {...register("geofence.lat", { valueAsNumber: true })} />
-              <NumberField id="geo-lng" label="Longitude" step="any" inputMode="decimal" error={errors.geofence?.lng?.message} {...register("geofence.lng", { valueAsNumber: true })} />
-            </div>
-            <NumberField
-              id="geo-radius"
-              label="Radius"
-              suffix="m"
-              className="sm:max-w-[calc(50%-0.625rem)]"
-              hint="20 to 5,000 metres"
-              error={errors.geofence?.radiusMeters?.message}
-              {...register("geofence.radiusMeters", { valueAsNumber: true })}
-            />
-            <div className="flex flex-wrap items-center gap-2">
-              <Button type="button" variant="outline" onClick={fillMyLocation} disabled={locating}>
-                {locating ? <Loader2 className="animate-spin" /> : <Crosshair />}
-                Use my current location
-              </Button>
-              {Number.isFinite(lat) && Number.isFinite(lng) && (
-                <Button type="button" variant="ghost" asChild>
-                  <a href={`https://www.google.com/maps?q=${lat},${lng}`} target="_blank" rel="noreferrer">
-                    <ExternalLink /> Check on map
-                  </a>
-                </Button>
-              )}
-            </div>
-            <p className="text-caption text-ink-3">Stand in the office when using your location; the phone&apos;s GPS is more accurate than a laptop&apos;s.</p>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-5">
+            <p className="min-w-0 flex-1 text-body text-ink-2">Each branch has its own office location and radius. People punch at their own branch, or at the other branches HR allows them.</p>
+            <Button type="button" variant="outline" asChild>
+              <Link href="/settings?tab=branches" scroll={false}>
+                <MapPin /> Branch locations
+              </Link>
+            </Button>
           </div>
         </SettingsCard>
       </SettingsSection>

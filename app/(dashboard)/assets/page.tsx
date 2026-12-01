@@ -2,7 +2,7 @@ import { Laptop } from "lucide-react";
 import { AssetsView } from "@/components/assets/assets-view";
 import { EmptyState, PageHeader, Panel } from "@/components/layout/page-header";
 import { assetsHeldBy, assignableEmployees, listAssets, nextAssetTag } from "@/lib/assets";
-import { hasPermission, requireUser } from "@/lib/session";
+import { hasPermission, requireUser, scopeEmployeeIds } from "@/lib/session";
 import { assetListParams } from "@/lib/validations/assets";
 
 export const metadata = { title: "Assets" };
@@ -26,10 +26,12 @@ export default async function AssetsPage({ searchParams }: { searchParams: Promi
     );
   }
 
+  // A team- or branch-limited manager works only with the people they reach.
+  const reach = manages ? await scopeEmployeeIds(user) : null;
   const [register, mine, employees, nextTag] = await Promise.all([
-    manages ? listAssets(params) : null,
+    manages ? listAssets(params, reach) : null,
     manages ? null : assetsHeldBy(user.employeeId!),
-    manages ? assignableEmployees() : [],
+    manages ? assignableEmployees(reach) : [],
     manages ? nextAssetTag() : "",
   ]);
 

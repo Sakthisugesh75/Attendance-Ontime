@@ -2,8 +2,9 @@ import "server-only";
 import type { Role } from "@prisma/client";
 import { redirect } from "next/navigation";
 import { cache } from "react";
-import { accessOf, can, canAny, type Permission, type Scope } from "@/lib/access/permissions";
+import { accessOf, branchLimitOf, can, canAny, type Permission, type Scope } from "@/lib/access/permissions";
 import { reachIds } from "@/lib/access/team";
+import { limitToBranches } from "@/lib/branch-rules";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 
@@ -17,6 +18,8 @@ export type SessionUser = {
   permissions: Permission[];
   scope: Scope;
   roleName: string;
+  /** Branches the role is limited to (null = every branch) */
+  branchIds: number[] | null;
   /** Has an employee record and is expected to send daily reports (own setting, else the role's switch). */
   writesReports: boolean;
 };
@@ -38,7 +41,7 @@ const currentUser = cache(async (): Promise<(SessionUser & { mustChangePassword:
   if (!session?.user) return null;
   const row = await prisma.user.findUnique({
     where: { id: Number(session.user.id) },
-    include: { accessRole: true, employee: { select: { id: true, fullName: true, deletedAt: true, reportRequired: true } } },
+    include: { accessRole: { include: { branches: { select: { branchId: true } } } }, employee: { select: { id: true, fullName: true, deletedAt: true, reportRequired: true } } },
   });
   if (!row || !row.isActive || row.sessionVersion !== (session.user.sessionVersion ?? 0)) return null;
   const access = accessOf(row);
@@ -50,6 +53,7 @@ const currentUser = cache(async (): Promise<(SessionUser & { mustChangePassword:
     employeeId: row.employee && !row.employee.deletedAt ? row.employee.id : null,
     writesReports: !!row.employee && !row.employee.deletedAt && (row.employee.reportRequired ?? row.accessRole?.dailyReports ?? true),
     mustChangePassword: row.mustChangePassword,
+    branchIds: branchLimitOf(row),
     ...access,
   };
 });
@@ -92,20 +96,31 @@ export const hasPermission = (user: Pick<SessionUser, "isSuperAdmin" | "permissi
  * employee ids: TEAM = themselves + everyone reporting to them, directly or through others;
  * SELF = only themselves. Add `id: { in: ids }` / `employeeId: { in: ids }` to queries when not null.
  */
-export const scopeEmployeeIds = cache(async (user: Pick<SessionUser, "scope" | "employeeId" | "isSuperAdmin">): Promise<number[] | null> => {
-  if (user.isSuperAdmin || user.scope !== "TEAM" || !user.employeeId) return reachIds(user, user.employeeId, []);
-  const links = await prisma.employee.findMany({ where: { deletedAt: null }, select: { id: true, managerId: true } });
-  return reachIds(user, user.employeeId, links);
+type ReachUser = Pick<SessionUser, "scope" | "employeeId" | "isSuperAdmin"> & { branchIds?: number[] | null };
+
+/**
+ * A branch-limited role (e.g. "Chennai HR") narrows this further to the people in its branches,
+ * always keeping the user's own record.
+ */
+export const scopeEmployeeIds = cache(async (user: ReachUser): Promise<number[] | null> => {
+  const branchIds = user.isSuperAdmin ? null : (user.branchIds ?? null);
+  const needsLinks = !user.isSuperAdmin && user.scope === "TEAM" && !!user.employeeId;
+  const staff =
+    needsLinks || branchIds
+      ? await prisma.employee.findMany({ where: { deletedAt: null }, select: { id: true, managerId: true, branchId: true } })
+      : [];
+  const reach = reachIds(user, user.employeeId, needsLinks ? staff : []);
+  return limitToBranches(reach, branchIds, staff, user.employeeId);
 });
 
 /** True when the employee is within the user's reach. */
-export async function canReachEmployee(user: Pick<SessionUser, "scope" | "employeeId" | "isSuperAdmin">, employeeId: number): Promise<boolean> {
+export async function canReachEmployee(user: ReachUser, employeeId: number): Promise<boolean> {
   const ids = await scopeEmployeeIds(user);
   return ids === null || ids.includes(employeeId);
 }
 
 /** Prisma filter for employees in reach (spread into a where clause). */
-export async function employeeScopeWhere(user: Pick<SessionUser, "scope" | "employeeId" | "isSuperAdmin">): Promise<{ id?: { in: number[] } }> {
+export async function employeeScopeWhere(user: ReachUser): Promise<{ id?: { in: number[] } }> {
   const ids = await scopeEmployeeIds(user);
   return ids === null ? {} : { id: { in: ids } };
 }

@@ -1,4 +1,5 @@
 import { MusterView } from "@/components/muster/muster-view";
+import { branchOptions } from "@/lib/branches";
 import { prisma } from "@/lib/prisma";
 import { loadMuster } from "@/lib/reports/muster";
 import { hasPermission, requirePermission, scopeEmployeeIds } from "@/lib/session";
@@ -12,17 +13,21 @@ export default async function MusterPage({ searchParams }: { searchParams: Promi
   const reach = await scopeEmployeeIds(user);
   const p = musterParams.parse(await searchParams);
   const month = p.month ?? istDate().slice(0, 7);
-  const [data, departments] = await Promise.all([
-    loadMuster(month, p.dept ?? null, reach),
+  const [data, departments, allBranches] = await Promise.all([
+    loadMuster(month, p.dept ?? null, reach, new Date(), p.branch ?? null),
     prisma.department.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
+    branchOptions(),
   ]);
+  const branches = user.branchIds && !user.isSuperAdmin ? allBranches.filter((b) => user.branchIds!.includes(b.id)) : allBranches;
 
   return (
     <MusterView
-      key={`${month}:${p.dept ?? ""}`}
+      key={`${month}:${p.dept ?? ""}:${p.branch ?? ""}`}
       data={data}
       departments={departments}
       department={p.dept ?? null}
+      branches={branches}
+      branch={p.branch ?? null}
       initialQuery={p.q}
       canEdit={hasPermission(user, "attendance.edit")}
       canExport={hasPermission(user, "reports.export")}

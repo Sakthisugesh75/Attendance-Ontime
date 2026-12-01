@@ -46,5 +46,6 @@ export type BulkMarkInput = z.input<typeof bulkMarkSchema>;
 export const musterParams = z.object({
   month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional().catch(undefined),
   dept: z.coerce.number().int().positive().optional().catch(undefined),
+  branch: z.coerce.number().int().positive().optional().catch(undefined),
   q: z.string().trim().max(100).catch(""),
 });

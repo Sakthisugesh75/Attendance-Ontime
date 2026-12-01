@@ -24,10 +24,25 @@ const SCOPE_RANK = { SELF: 0, TEAM: 1, ALL: 2 } as const;
 
 const defaults = (role: RoleRow | null): RoleInput =>
   role
-    ? { name: role.name, description: role.description, scope: role.scope, permissions: [...role.permissions], dailyReports: role.dailyReports }
-    : { name: "", description: "", scope: "TEAM", permissions: [], dailyReports: true };
+    ? { name: role.name, description: role.description, scope: role.scope, permissions: [...role.permissions], dailyReports: role.dailyReports, branchIds: [...role.branchIds] }
+    : { name: "", description: "", scope: "TEAM", permissions: [], dailyReports: true, branchIds: [] };
 
-export function RoleSheet({ open, onOpenChange, role, actor }: { open: boolean; onOpenChange: (open: boolean) => void; role: RoleRow | null; actor: GuardActor }) {
+export function RoleSheet({
+  open,
+  onOpenChange,
+  role,
+  actor,
+  branches = [],
+  actorBranchIds = null,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  role: RoleRow | null;
+  actor: GuardActor;
+  branches?: { id: number; name: string }[];
+  /** A branch-limited admin can only make roles inside their own branches */
+  actorBranchIds?: number[] | null;
+}) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [formError, setFormError] = useState("");
@@ -151,6 +166,68 @@ export function RoleSheet({ open, onOpenChange, role, actor }: { open: boolean; 
               )}
             />
           </fieldset>
+
+          {branches.length > 1 && role?.systemKey !== "SUPER_ADMIN" && (
+            <fieldset disabled={readOnly} className="space-y-2.5">
+              <legend className="mb-3 text-label font-semibold text-ink">Branches</legend>
+              <Controller
+                control={control}
+                name="branchIds"
+                render={({ field }) => {
+                  const chosen = field.value ?? [];
+                  const some = chosen.length > 0;
+                  const pickable = branches.filter((b) => !actorBranchIds || actorBranchIds.includes(b.id));
+                  return (
+                    <>
+                      <div role="radiogroup" aria-label="Branches" className="grid grid-cols-2 gap-1 rounded-md bg-sunken p-1">
+                        {[
+                          { value: false, label: "All branches", disabled: !!actorBranchIds },
+                          { value: true, label: "Some branches", disabled: false },
+                        ].map((o) => (
+                          <button
+                            key={o.label}
+                            type="button"
+                            role="radio"
+                            aria-checked={some === o.value}
+                            disabled={o.disabled || readOnly}
+                            onClick={() => field.onChange(o.value ? (chosen.length ? chosen : [pickable[0]!.id]) : [])}
+                            className={cn(
+                              "h-10 rounded-sm text-label transition-colors duration-[120ms] outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:cursor-not-allowed disabled:text-ink-disabled md:h-8",
+                              some === o.value ? "bg-surface text-ink shadow-sm" : "text-ink-2 hover:text-ink",
+                            )}
+                          >
+                            {o.label}
+                          </button>
+                        ))}
+                      </div>
+                      {some && (
+                        <ul className="grid gap-x-3 sm:grid-cols-2">
+                          {pickable.map((b) => (
+                            <li key={b.id}>
+                              <label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-md px-1 text-body text-ink hover:bg-sunken md:min-h-9">
+                                <Checkbox
+                                  checked={chosen.includes(b.id)}
+                                  disabled={readOnly}
+                                  onCheckedChange={(v) => field.onChange(v === true ? [...chosen, b.id] : chosen.filter((id) => id !== b.id))}
+                                />
+                                {b.name}
+                              </label>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      <p className="text-caption text-ink-3">
+                        {some
+                          ? "People with this role only see, approve and get notified about staff in the ticked branches (and always themselves), e.g. a branch HR."
+                          : "No branch limit: the reach above applies across every branch."}
+                      </p>
+                      {errors.branchIds?.message && <p className="text-caption text-danger">{errors.branchIds.message}</p>}
+                    </>
+                  );
+                }}
+              />
+            </fieldset>
+          )}
 
           <fieldset disabled={readOnly}>
             <legend className="mb-3 text-label font-semibold text-ink">Daily reports</legend>

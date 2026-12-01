@@ -87,6 +87,27 @@ export function cleanPermissions(value: unknown): Permission[] {
   return Array.isArray(value) ? PERMISSION_KEYS.filter((k) => value.includes(k)) : [];
 }
 
+/**
+ * Branches a user's role is limited to (null = every branch). Super Admins and roles with no
+ * branches listed see every branch.
+ */
+export function branchLimitOf(user: { role: string; accessRole: { branches?: { branchId: number }[] } | null }): number[] | null {
+  if (user.role === "SUPER_ADMIN") return null;
+  const ids = user.accessRole?.branches?.map((b) => b.branchId) ?? [];
+  return ids.length ? ids : null;
+}
+
+/**
+ * A branch-limited user may only give out roles inside their own branches, so they can't hand
+ * someone wider reach than they have. Roles that only ever see the holder (scope SELF, e.g. the
+ * built-in Employee role) are always fine.
+ */
+export function branchAssignError(actorBranchIds: number[] | null, role: { scope: Scope; branchIds: number[] }): string | null {
+  if (!actorBranchIds || role.scope === "SELF") return null;
+  if (!role.branchIds.length || role.branchIds.some((id) => !actorBranchIds.includes(id))) return "You can only give roles limited to your own branches.";
+  return null;
+}
+
 /** Access for a user row (with its role). Super Admins always get everything. */
 export function accessOf(user: { role: string; accessRole: { name: string; permissions: unknown; scope: Scope } | null }): Access {
   const isSuperAdmin = user.role === "SUPER_ADMIN";

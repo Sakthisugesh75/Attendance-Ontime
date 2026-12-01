@@ -9,6 +9,8 @@ export interface DayFilters {
   from: string;
   to: string;
   department?: number | null;
+  /** Home branch filter */
+  branch?: number | null;
   employees?: number[];
   /** Employees in the viewer's reach (null/undefined = everyone). Always narrows, never widens. */
   reach?: number[] | null;
@@ -29,6 +31,7 @@ export async function employeesInRange(f: DayFilters): Promise<EmployeeInfo[]> {
     OR: [{ exitDate: null }, { exitDate: { gte: ymdToDb(f.from) } }],
   };
   if (f.department) where.departmentId = f.department;
+  if (f.branch) where.branchId = f.branch;
   if (f.employees?.length) where.id = { in: f.employees };
   if (f.reach) where.AND = [{ id: { in: f.reach } }];
   const rows = await prisma.employee.findMany({

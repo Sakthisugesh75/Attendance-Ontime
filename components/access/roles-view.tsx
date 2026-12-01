@@ -33,7 +33,20 @@ export function BuiltInBadge() {
   );
 }
 
-export function RolesView({ roles, actor }: { roles: RoleRow[]; actor: GuardActor }) {
+export function RolesView({
+  roles,
+  actor,
+  branches = [],
+  actorBranchIds = null,
+}: {
+  roles: RoleRow[];
+  actor: GuardActor;
+  /** Active branches; with more than one, roles can be limited to some */
+  branches?: { id: number; name: string }[];
+  /** The signed-in admin's own branch limit (null = none) */
+  actorBranchIds?: number[] | null;
+}) {
+  const branchNames = (ids: number[]) => ids.map((id) => branches.find((b) => b.id === id)?.name).filter(Boolean).join(", ");
   const [editing, setEditing] = useState<RoleRow | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [deleting, setDeleting] = useState<RoleRow | null>(null);
@@ -121,7 +134,10 @@ export function RolesView({ roles, actor }: { roles: RoleRow[]; actor: GuardActo
                   </div>
                   <div className="px-4 py-3">
                     <dt className="text-caption text-ink-3">Reach</dt>
-                    <dd className="mt-1 leading-snug font-medium text-balance text-ink">{SCOPE_LABEL[r.scope].label}</dd>
+                    <dd className="mt-1 leading-snug font-medium text-balance text-ink">
+                      {SCOPE_LABEL[r.scope].label}
+                      {r.branchIds.length > 0 && <span className="block text-caption font-normal text-ink-3">{branchNames(r.branchIds)} only</span>}
+                    </dd>
                   </div>
                 </dl>
                 <p className="flex items-center gap-2 border-t border-line px-4 py-2.5 text-caption text-ink-2" data-testid="role-daily-reports">
@@ -140,7 +156,7 @@ export function RolesView({ roles, actor }: { roles: RoleRow[]; actor: GuardActo
         </ul>
       )}
 
-      <RoleSheet open={sheetOpen} onOpenChange={setSheetOpen} role={editing} actor={actor} />
+      <RoleSheet open={sheetOpen} onOpenChange={setSheetOpen} role={editing} actor={actor} branches={branches} actorBranchIds={actorBranchIds} />
       <DeleteRoleDialog role={deleting} roles={roles} actor={actor} onClose={() => setDeleting(null)} />
     </div>
   );

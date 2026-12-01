@@ -1,7 +1,7 @@
 "use client";
 
 import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from "@tanstack/react-table";
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, ChevronUp, FileSpreadsheet, FileText, SearchX, X } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, ChevronUp, FileSpreadsheet, FileText, NotebookPen, SearchX, X } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useMemo, useTransition } from "react";
 import { EmptyState, PageHeader } from "@/components/layout/page-header";
@@ -10,12 +10,16 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatValue, isNumeric, REPORT_KEYS, REPORT_META, type ReportKey } from "@/lib/reports/definitions";
-import { PAGE_SIZE, reportQuery, type ReportParams } from "@/lib/reports/params";
+import type { ReportHistory } from "@/lib/daily-reports";
+import { HISTORY_META, HISTORY_REPORT, PAGE_SIZE, reportQuery, type ReportParams } from "@/lib/reports/params";
 import type { ReportColumn, ReportRow } from "@/lib/reports/types";
 import { addDays, formatDate, monthDates } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { EmployeePicker, type PickerEmployee } from "./employee-picker";
+import { ReportHistoryList } from "./report-history";
 import * as T from "./table-styles";
+
+const NO_TABLE: ReportView = { title: "", description: "", columns: [], rows: [], totals: null, total: 0, pageCount: 1 };
 
 export interface ReportView {
   title: string;
@@ -40,26 +44,38 @@ function presets(today: string) {
 export function ReportsView({
   params,
   today,
-  report,
+  active,
+  report: table_,
+  history,
   departments,
+  branches = [],
   employees,
   canExport,
 }: {
   params: ReportParams;
   today: string;
-  report: ReportView;
+  /** The open entry in the left list: an attendance report, or the daily report history */
+  active: ReportKey | typeof HISTORY_REPORT;
+  /** Attendance reports: the table page */
+  report?: ReportView;
+  /** Daily report history: the list page and counts */
+  history?: ReportHistory;
   departments: { id: number; name: string }[];
+  /** Branches the viewer may filter by (the filter shows with more than one) */
+  branches?: { id: number; name: string }[];
   employees: PickerEmployee[];
   /** Shows the download buttons (the export routes check reports.export themselves). */
   canExport: boolean;
 }) {
+  const isHistory = active === HISTORY_REPORT && !!history;
+  const report = table_ ?? NO_TABLE;
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const [pending, start] = useTransition();
 
   /** Writes filters to the URL; the server re-runs the report. Filter changes go back to page 1. */
-  const setParams = (patch: Partial<Record<"report" | "from" | "to" | "dept" | "emp" | "sort" | "dir" | "page", string | number | undefined>>) => {
+  const setParams = (patch: Partial<Record<"report" | "from" | "to" | "dept" | "branch" | "emp" | "sort" | "dir" | "page", string | number | undefined>>) => {
     const next = new URLSearchParams(searchParams.toString());
     for (const [k, v] of Object.entries(patch)) {
       if (v === undefined || v === "" || (k === "page" && v === 1)) next.delete(k);
@@ -113,22 +129,34 @@ export function ReportsView({
 
   const table = useReactTable({ data: report.rows, columns, getCoreRowModel: getCoreRowModel(), manualPagination: true, manualSorting: true, pageCount: report.pageCount });
 
-  const exportQuery = reportQuery({ from: params.from, to: params.to, dept: params.dept ?? undefined, emp: params.emp, sort: params.sort, dir: params.dir });
-  const filtered = !!(params.dept || params.emp.length);
-  const first = report.total ? (params.page - 1) * PAGE_SIZE + 1 : 0;
-  const last = Math.min(params.page * PAGE_SIZE, report.total);
+  const exportQuery = reportQuery({ from: params.from, to: params.to, dept: params.dept ?? undefined, branch: params.branch ?? undefined, emp: params.emp, sort: params.sort, dir: params.dir });
+  const filtered = !!(params.dept || params.branch || params.emp.length);
+  const total = isHistory ? history!.total : report.total;
+  const pageCount = isHistory ? history!.pageCount : report.pageCount;
+  const title = isHistory ? HISTORY_META.title : report.title;
+  const description = isHistory ? HISTORY_META.description : report.description;
+  const first = total ? (params.page - 1) * PAGE_SIZE + 1 : 0;
+  const last = Math.min(params.page * PAGE_SIZE, total);
   const numericCol = (key: string) => isNumeric(report.columns.find((c) => c.key === key)?.kind ?? "text");
+  const period = `${formatDate(params.from)} – ${formatDate(params.to)}`;
 
   /** Summary stat row (DESIGN.md §4.6): row count plus the first few report totals. */
-  const stats = [
-    { label: "Rows", value: String(report.total), hint: `${formatDate(params.from)} – ${formatDate(params.to)}` },
-    ...(report.totals
-      ? report.columns
-          .filter((c) => isNumeric(c.kind) && report.totals![c.key] !== undefined && report.totals![c.key] !== null)
-          .slice(0, 3)
-          .map((c) => ({ label: c.label, value: formatValue(c.kind, report.totals![c.key] ?? null, c.key), hint: "Total for the period" }))
-      : []),
-  ];
+  const stats = isHistory
+    ? [
+        { label: "Reports", value: String(history!.total), hint: period },
+        { label: "Waiting for review", value: String(history!.waiting), hint: "Not reviewed yet" },
+        { label: "Reviewed", value: String(history!.reviewed), hint: "With the reviewer's note" },
+        { label: "People", value: String(history!.people), hint: "Sent at least one" },
+      ]
+    : [
+        { label: "Rows", value: String(report.total), hint: period },
+        ...(report.totals
+          ? report.columns
+              .filter((c) => isNumeric(c.kind) && report.totals![c.key] !== undefined && report.totals![c.key] !== null)
+              .slice(0, 3)
+              .map((c) => ({ label: c.label, value: formatValue(c.kind, report.totals![c.key] ?? null, c.key), hint: "Total for the period" }))
+          : []),
+      ];
 
   return (
     <div className="space-y-6">
@@ -137,7 +165,14 @@ export function ReportsView({
         title="Reports"
         description="Pick a report, set the period and who it covers, then download it for payroll or the files."
         actions={
-          canExport && (
+          canExport &&
+          (isHistory ? (
+            <Button variant="outline" asChild>
+              <a href={`/api/export/daily-reports?${reportQuery({ from: params.from, to: params.to, dept: params.dept ?? undefined, branch: params.branch ?? undefined, emp: params.emp })}`} download>
+                <FileSpreadsheet /> Export Excel
+              </a>
+            </Button>
+          ) : (
             <>
               <Button variant="outline" asChild>
                 <a href={`/api/export/${params.report}?format=xlsx&${exportQuery}`} download>
@@ -150,7 +185,7 @@ export function ReportsView({
                 </a>
               </Button>
             </>
-          )
+          ))
         }
       />
 
@@ -158,21 +193,24 @@ export function ReportsView({
         {/* Report list: a left rail on desktop, a scrolling row on phones */}
         <nav aria-label="Reports" className="-mx-4 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:px-0 lg:overflow-visible">
           <ul className="flex w-max gap-1.5 sm:w-auto sm:flex-wrap lg:flex-col lg:gap-0.5">
-            {REPORT_KEYS.map((k: ReportKey) => {
-              const active = params.report === k;
+            {[...REPORT_KEYS, HISTORY_REPORT].map((k: ReportKey | typeof HISTORY_REPORT) => {
+              const current = active === k;
+              const isHistoryItem = k === HISTORY_REPORT;
               return (
-                <li key={k}>
+                <li key={k} className={cn(isHistoryItem && "lg:mt-3 lg:border-t lg:border-line lg:pt-3")}>
+                  {/* Daily reports are work, not attendance: their own small group on desktop */}
+                  {isHistoryItem && <p className="mb-1 hidden px-3 text-caption text-ink-3 lg:block">Work</p>}
                   <button
                     type="button"
-                    aria-current={active ? "page" : undefined}
-                    onClick={() => !active && setParams({ report: k })}
+                    aria-current={current ? "page" : undefined}
+                    onClick={() => !current && setParams({ report: k })}
                     className={cn(
                       "flex h-11 w-full items-center rounded-md px-3 text-label whitespace-nowrap transition-colors duration-[120ms] outline-none focus-visible:ring-2 focus-visible:ring-brand lg:h-9",
                       "max-lg:rounded-full max-lg:border max-lg:px-4",
-                      active ? "bg-brand-subtle text-brand-ink max-lg:border-transparent" : "text-ink-2 hover:bg-sunken hover:text-ink max-lg:border-line max-lg:bg-surface",
+                      current ? "bg-brand-subtle text-brand-ink max-lg:border-transparent" : "text-ink-2 hover:bg-sunken hover:text-ink max-lg:border-line max-lg:bg-surface",
                     )}
                   >
-                    {REPORT_META[k].title}
+                    {isHistoryItem ? HISTORY_META.title : REPORT_META[k as ReportKey].title}
                   </button>
                 </li>
               );
@@ -182,8 +220,8 @@ export function ReportsView({
 
         <div className="min-w-0 space-y-4">
           <div>
-            <h3 className="text-title-2 text-ink">{report.title}</h3>
-            <p className="mt-0.5 text-body text-ink-2">{report.description}</p>
+            <h3 className="text-title-2 text-ink">{title}</h3>
+            <p className="mt-0.5 text-body text-ink-2">{description}</p>
           </div>
 
           {/* Filter bar: date range with presets, department, employee */}
@@ -221,6 +259,21 @@ export function ReportsView({
                 </SelectItem>
               </SelectContent>
             </Select>
+            {branches.length > 1 && (
+              <Select value={params.branch ? String(params.branch) : "all"} onValueChange={(v) => setParams({ branch: v === "all" ? undefined : v })}>
+                <SelectTrigger className="w-full sm:w-44" aria-label="Branch">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All branches</SelectItem>
+                  {branches.map((b) => (
+                    <SelectItem key={b.id} value={String(b.id)}>
+                      {b.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
             <Select value={params.dept ? String(params.dept) : "all"} onValueChange={(v) => setParams({ dept: v === "all" ? undefined : v })}>
               <SelectTrigger className="w-full sm:w-48" aria-label="Department">
                 <SelectValue />
@@ -235,19 +288,19 @@ export function ReportsView({
               </SelectContent>
             </Select>
             <EmployeePicker
-              employees={params.dept ? employees.filter((e) => e.departmentId === params.dept) : employees}
+              employees={employees.filter((e) => (!params.dept || e.departmentId === params.dept) && (!params.branch || e.branchId === params.branch))}
               value={params.emp}
               onChange={(ids) => setParams({ emp: ids.length ? ids.join(",") : undefined })}
             />
             {filtered && (
-              <Button variant="ghost" size="sm" className="max-sm:h-11" onClick={() => setParams({ dept: undefined, emp: undefined })}>
+              <Button variant="ghost" size="sm" className="max-sm:h-11" onClick={() => setParams({ dept: undefined, branch: undefined, emp: undefined })}>
                 <X /> Clear
               </Button>
             )}
           </div>
 
           {/* Summary stat row */}
-          {report.total > 0 && (
+          {total > 0 && (
             <dl className="grid grid-cols-2 gap-3 xl:grid-cols-4">
               {stats.map((st) => (
                 <div key={st.label} className="min-w-0 rounded-xl bg-surface shadow-card p-4">
@@ -260,10 +313,20 @@ export function ReportsView({
           )}
 
           <section className={T.tablePanel}>
-            {report.total === 0 ? (
-              <EmptyState icon={SearchX} title="Nothing to report">
-                No {report.title.toLowerCase()} for this period{filtered ? " and these people" : ""}. Try a wider range or clear the filters.
-              </EmptyState>
+            {total === 0 ? (
+              isHistory ? (
+                <EmptyState icon={NotebookPen} art="memo" title="No daily reports">
+                  Nobody sent a daily report in this period{filtered ? " from these people" : ""}. Try a wider range or clear the filters.
+                </EmptyState>
+              ) : (
+                <EmptyState icon={SearchX} title="Nothing to report">
+                  No {report.title.toLowerCase()} for this period{filtered ? " and these people" : ""}. Try a wider range or clear the filters.
+                </EmptyState>
+              )
+            ) : isHistory ? (
+              <div className={cn("transition-opacity duration-[180ms]", pending && "opacity-60")} aria-busy={pending}>
+                <ReportHistoryList key={`${params.from}:${params.to}:${params.page}`} rows={history!.rows} />
+              </div>
             ) : (
               <div className={cn("transition-opacity duration-[180ms]", pending && "opacity-60")}>
                 <Table aria-label={report.title} aria-busy={pending}>
@@ -312,22 +375,22 @@ export function ReportsView({
               </div>
             )}
 
-            {report.total > 0 && (
+            {total > 0 && (
               <div className={T.footer}>
                 <span>
                   <span className="tabular-nums">
                     {first}–{last}
                   </span>{" "}
-                  of <span className="tabular-nums">{report.total}</span>
+                  of <span className="tabular-nums">{total}</span>
                 </span>
                 <div className="flex items-center gap-1">
                   <Button variant="outline" size="icon" className="size-11 sm:size-8" disabled={params.page <= 1} onClick={() => setParams({ page: params.page - 1 })} aria-label="Previous page">
                     <ChevronLeft />
                   </Button>
                   <span className="px-2 tabular-nums">
-                    {params.page} / {report.pageCount}
+                    {params.page} / {pageCount}
                   </span>
-                  <Button variant="outline" size="icon" className="size-11 sm:size-8" disabled={params.page >= report.pageCount} onClick={() => setParams({ page: params.page + 1 })} aria-label="Next page">
+                  <Button variant="outline" size="icon" className="size-11 sm:size-8" disabled={params.page >= pageCount} onClick={() => setParams({ page: params.page + 1 })} aria-label="Next page">
                     <ChevronRight />
                   </Button>
                 </div>

@@ -59,6 +59,7 @@ export default async function DailyReportsPage({ searchParams }: { searchParams:
       today={today}
       mine={mine ? { data: mine, initialDate: date } : null}
       team={day ? { day, currentEmployeeId: user.employeeId, isSuperAdmin: user.isSuperAdmin } : null}
+      canSeeHistory={hasPermission(user, "reports.view")}
     />
   );
 }
