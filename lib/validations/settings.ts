@@ -81,6 +81,22 @@ export const capsSchema = z.object({
     .max(480, "At most 480 minutes"),
 });
 
+/**
+ * Working hours for approved WFH days. Off: a WFH day is simply a worked day. On: WFH staff punch
+ * in from home, and late / early / short hours are checked against these times instead of the
+ * office shift (the shift's grace and half-day rules still apply).
+ */
+export const wfhHoursSchema = z
+  .object({
+    enabled: z.boolean(),
+    start: hhmm,
+    end: hhmm,
+    /** A WFH day with no punch counts as absent once it's over */
+    requirePunch: z.boolean(),
+  })
+  .refine((v) => v.end > v.start, { path: ["end"], message: "End must be after the start" });
+export type WfhHours = z.infer<typeof wfhHoursSchema>;
+
 // ---- Form inputs ----------------------------------------------------------------
 
 /** Company form: the logo has its own upload action. */

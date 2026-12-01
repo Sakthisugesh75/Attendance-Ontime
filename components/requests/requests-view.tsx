@@ -8,6 +8,7 @@ import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { BalanceRow, RequestFormOptions, RequestRow } from "@/lib/requests";
+import type { ApproverLevel } from "@/lib/approval-flow";
 import type { ApprovalParams, RequestTypeKey } from "@/lib/validations/requests";
 import { ApprovalsView } from "./approvals-view";
 import { BalanceCards } from "./balance-cards";
@@ -27,6 +28,8 @@ export interface RequestsViewProps {
     employees: { id: number; name: string; code: string }[];
     currentUserId: number;
     isSuperAdmin: boolean;
+    /** Admin or team lead, for the approval flows */
+    level: ApproverLevel;
     initialId: number | null;
     /** The approver's own employee record: never offered in "Record for employee" */
     selfEmployeeId: number | null;

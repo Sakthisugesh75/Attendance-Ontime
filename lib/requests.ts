@@ -1,5 +1,6 @@
 import "server-only";
 import type { Prisma, RequestStatus, RequestType } from "@prisma/client";
+import { nextStep, type ApprovalFlows, type NextStep } from "@/lib/approval-flow";
 import { loadAllocation } from "@/lib/leave-allocation";
 import { computeFromContext, loadContext } from "@/lib/attendance/service";
 import { prisma } from "@/lib/prisma";
@@ -60,6 +61,11 @@ export interface RequestRow {
   approverName: string | null;
   /** Set when HR / a manager entered the request on the employee's behalf */
   enteredByName: string | null;
+  /** Two-step approval: the team lead who approved the first step */
+  firstApproverName: string | null;
+  firstComment: string | null;
+  /** Who it's waiting for now under the approval flow (null = nothing to decide) */
+  nextStep: NextStep;
   createdAt: string;
   employee: { id: number; code: string; name: string; userId: number | null; photo: string | null };
 }
@@ -86,11 +92,12 @@ const rowInclude = {
   leaveType: { select: { id: true, code: true, name: true } },
   approver: { select: { name: true, employee: { select: { fullName: true } } } },
   enteredBy: { select: { name: true, employee: { select: { fullName: true } } } },
+  firstApprover: { select: { name: true, employee: { select: { fullName: true } } } },
   employee: { select: { id: true, code: true, fullName: true, userId: true, photoPath: true } },
 } satisfies Prisma.AttendanceRequestInclude;
 type RowPayload = Prisma.AttendanceRequestGetPayload<{ include: typeof rowInclude }>;
 
-export function toRow(r: RowPayload): RequestRow {
+export function toRow(r: RowPayload, flows: ApprovalFlows): RequestRow {
   return {
     id: r.id,
     type: r.type,
@@ -108,6 +115,9 @@ export function toRow(r: RowPayload): RequestRow {
     decidedAt: r.decidedAt ? `${formatDate(istDate(r.decidedAt))}, ${formatTime(r.decidedAt)}` : null,
     approverName: r.approver ? r.approver.employee?.fullName || r.approver.name || "Admin" : null,
     enteredByName: r.enteredBy ? r.enteredBy.employee?.fullName || r.enteredBy.name || "HR" : null,
+    firstApproverName: r.firstApprover ? r.firstApprover.employee?.fullName || r.firstApprover.name || "Team lead" : null,
+    firstComment: r.firstComment,
+    nextStep: nextStep(flows[r.type], r.status, !!r.firstApprovedAt),
     createdAt: istDate(r.createdAt),
     employee: { id: r.employee.id, code: r.employee.code, name: r.employee.fullName, userId: r.employee.userId, photo: r.employee.photoPath ? `/api/files/${r.employee.photoPath}` : null },
   };
@@ -209,8 +219,11 @@ async function usage(employeeId: number, excludeId?: number) {
 // ---- Lists ------------------------------------------------------------------
 
 export async function listMyRequests(employeeId: number, take = 100): Promise<RequestRow[]> {
-  const rows = await prisma.attendanceRequest.findMany({ where: { employeeId }, include: rowInclude, orderBy: [{ createdAt: "desc" }], take });
-  return rows.map(toRow);
+  const [rows, flows] = await Promise.all([
+    prisma.attendanceRequest.findMany({ where: { employeeId }, include: rowInclude, orderBy: [{ createdAt: "desc" }], take }),
+    getSetting("approvals"),
+  ]);
+  return rows.map((r) => toRow(r, flows));
 }
 
 /** Requests for the approvals inbox. `ids` limits it to the employees in the approver's reach (null = everyone). */
@@ -225,7 +238,7 @@ export async function listApprovals(params: ApprovalParams, ids: number[] | null
   };
   // The reach filter is combined with AND so a hand-picked ?employee= can't widen it.
   if (ids) where.AND = [reach];
-  const [rows, open] = await Promise.all([
+  const [rows, open, flows] = await Promise.all([
     prisma.attendanceRequest.findMany({
       where,
       include: rowInclude,
@@ -234,8 +247,9 @@ export async function listApprovals(params: ApprovalParams, ids: number[] | null
       take: 200,
     }),
     prisma.attendanceRequest.count({ where: { status: { in: ["PENDING", "CANCEL_REQUESTED"] }, ...reach } }),
+    getSetting("approvals"),
   ]);
-  return { rows: rows.map(toRow), open };
+  return { rows: rows.map((r) => toRow(r, flows)), open };
 }
 
 export async function latestRequests(employeeId: number, take = 3) {
@@ -392,9 +406,12 @@ export interface RequestDetail {
 }
 
 export async function requestDetail(id: number): Promise<RequestDetail | null> {
-  const r = await prisma.attendanceRequest.findUnique({ where: { id }, include: { ...rowInclude, employee: { include: { department: true, designation: true } } } });
+  const [r, flows] = await Promise.all([
+    prisma.attendanceRequest.findUnique({ where: { id }, include: { ...rowInclude, employee: { include: { department: true, designation: true } } } }),
+    getSetting("approvals"),
+  ]);
   if (!r) return null;
-  const row = toRow({ ...r, employee: { id: r.employee.id, code: r.employee.code, fullName: r.employee.fullName, userId: r.employee.userId, photoPath: r.employee.photoPath } });
+  const row = toRow({ ...r, employee: { id: r.employee.id, code: r.employee.code, fullName: r.employee.fullName, userId: r.employee.userId, photoPath: r.employee.photoPath } }, flows);
   const year = Number(row.fromDate.slice(0, 4));
   const to = eachDate(row.fromDate, row.toDate).slice(0, 31).at(-1)!;
 

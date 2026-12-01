@@ -23,6 +23,13 @@ export interface DayInput {
     /** Permission window in minutes since midnight */
     permission: { start: number; end: number } | null;
   };
+  /**
+   * Set on an approved WFH day when WFH has its own working hours (Settings → Policies). `timing`
+   * is then the WFH window: late, early leaving and short hours count against it, and
+   * `requirePunch` turns a WFH day without a punch into an absence once the day is over.
+   * Without it, an approved WFH day is simply a worked day.
+   */
+  wfhTimed?: { requirePunch: boolean } | null;
   /** HR/admin override; wins over everything except employment dates. */
   override: AttendanceStatus | null;
   /** True once the day is over (after IST midnight); open punches then become MISSING_PUNCH_OUT. */
@@ -82,7 +89,12 @@ export function computeDayStatus(input: DayInput): DayResult {
   if (input.punchIn === null) {
     if (input.holiday !== null) return { status: "HOLIDAY", ...EMPTY, flags: [] };
     if (input.weeklyOff) return { status: "WEEKLY_OFF", ...EMPTY, flags: [] };
-    if (approved.wfh) return { status: "WFH", ...EMPTY, flags: [] };
+    if (approved.wfh) {
+      if (!input.wfhTimed?.requirePunch) return { status: "WFH", ...EMPTY, flags: [] };
+      // WFH with working hours: punching in from home is expected.
+      if (!input.dayOver) return { status: null, ...EMPTY, flags: [] };
+      return { status: "ABSENT", ...EMPTY, flags: [] };
+    }
     if (approved.onDuty) return { status: "ON_DUTY", ...EMPTY, flags: [] };
     if (!input.dayOver) return { status: null, ...EMPTY, flags: [] };
     if (approved.leave) return { status: "LEAVE", ...EMPTY, flags: ["HALF_DAY_LEAVE"] };
@@ -96,7 +108,13 @@ export function computeDayStatus(input: DayInput): DayResult {
   }
 
   if (offDay) return { ...measured, status: "PRESENT" };
-  if (approved.wfh) return { ...measured, status: "WFH" };
+  if (approved.wfh) {
+    if (!input.wfhTimed) return { ...measured, status: "WFH" };
+    // WFH hours: short days count like office days; a full day stays WFH (late minutes are kept).
+    if (measured.workedMinutes < input.rules.halfDayMinutes) return { ...measured, status: "ABSENT" };
+    if (measured.workedMinutes < (input.timing?.fullDayMinutes ?? Infinity)) return { ...measured, status: "HALF_DAY" };
+    return { ...measured, status: "WFH" };
+  }
   if (approved.onDuty) return { ...measured, status: "ON_DUTY" };
 
   const timing = input.timing;
@@ -129,7 +147,7 @@ function measure(input: DayInput): Omit<DayResult, "status"> {
     flags.push("WORKED_ON_OFF_DAY");
     return { workedMinutes, lateMinutes: 0, earlyLeaveMinutes: 0, overtimeMinutes: punchOut !== null ? workedMinutes : 0, flags };
   }
-  if (!timing || approved.wfh || approved.onDuty) {
+  if (!timing || approved.onDuty || (approved.wfh && !input.wfhTimed)) {
     return { workedMinutes, lateMinutes: 0, earlyLeaveMinutes: 0, overtimeMinutes: 0, flags };
   }
 

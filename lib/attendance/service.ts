@@ -1,6 +1,8 @@
 import "server-only";
 import type { AttendanceRecord, AttendanceStatus, HalfDaySession, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { getSetting } from "@/lib/settings";
+import type { WfhHours } from "@/lib/validations/settings";
 import { addDays, dbToYmd, hhmmToMinutes, istDate, istMinutes, weekdayOf, ymdToDb } from "@/lib/time";
 import { groupByDate, holidayFor, type BranchHoliday } from "@/lib/branch-rules";
 import { computeDayStatus, type DayInput, type DayResult } from "./compute-status";
@@ -19,6 +21,8 @@ export interface AttendanceContext {
   holidays: Map<string, BranchHoliday[]>;
   requests: CtxRequest[];
   records: Map<string, AttendanceRecord>;
+  /** Working hours on WFH days (off = WFH days aren't timed) */
+  wfhHours: WfhHours;
 }
 
 interface CtxEmployee {
@@ -46,7 +50,7 @@ interface CtxRequest {
 const recordKey = (employeeId: number, ymd: string) => `${employeeId}:${ymd}`;
 
 export async function loadContext(employeeIds: number[], from: string, to: string): Promise<AttendanceContext> {
-  const [employees, shifts, rules, holidays, requests, records] = await Promise.all([
+  const [employees, shifts, rules, holidays, requests, records, wfhHours] = await Promise.all([
     prisma.employee.findMany({
       where: { id: { in: employeeIds } },
       select: { id: true, joiningDate: true, exitDate: true, departmentId: true, designationId: true, branchId: true, shifts: { orderBy: { effectiveFrom: "asc" } } },
@@ -66,6 +70,7 @@ export async function loadContext(employeeIds: number[], from: string, to: strin
     prisma.attendanceRecord.findMany({
       where: { employeeId: { in: employeeIds }, date: { gte: ymdToDb(from), lte: ymdToDb(to) } },
     }),
+    getSetting("wfhHours"),
   ]);
 
   return {
@@ -106,6 +111,7 @@ export async function loadContext(employeeIds: number[], from: string, to: strin
       endTime: r.endTime,
     })),
     records: new Map(records.map((r) => [recordKey(r.employeeId, dbToYmd(r.date)), r])),
+    wfhHours,
   };
 }
 
@@ -131,7 +137,7 @@ export function computeFromContext(ctx: AttendanceContext, employeeId: number, y
   if (!emp) throw new Error(`Employee ${employeeId} not in context`);
   const shift = shiftFor(ctx, employeeId, ymd);
   const sd = shift?.days.find((d) => d.weekday === weekdayOf(ymd));
-  const timing = sd
+  const shiftTiming = sd
     ? { start: hhmmToMinutes(sd.startTime), end: hhmmToMinutes(sd.endTime), fullDayMinutes: sd.fullDayMinutes ?? shift!.fullDayMinutes }
     : null;
   const record = ctx.records.get(recordKey(employeeId, ymd)) ?? null;
@@ -142,6 +148,18 @@ export function computeFromContext(ctx: AttendanceContext, employeeId: number, y
   const reqs = ctx.requests.filter((r) => r.employeeId === employeeId && r.from <= ymd && r.to >= ymd);
   const leave = reqs.find((r) => r.type === "LEAVE");
   const permission = reqs.find((r) => r.type === "PERMISSION" && r.startTime && r.endTime);
+  const wfh = reqs.some((r) => r.type === "WFH");
+  // WFH working hours replace the shift's times on an approved WFH working day. The full day
+  // can't be longer than the WFH window itself.
+  const wfhTimed = ctx.wfhHours.enabled && wfh && shiftTiming && !holiday && !weeklyOff;
+  const timing =
+    wfhTimed && shiftTiming
+      ? (() => {
+          const start = hhmmToMinutes(ctx.wfhHours.start);
+          const end = hhmmToMinutes(ctx.wfhHours.end);
+          return { start, end, fullDayMinutes: Math.min(shiftTiming.fullDayMinutes, end - start) };
+        })()
+      : shiftTiming;
 
   const input: DayInput = {
     date: ymd,
@@ -160,11 +178,12 @@ export function computeFromContext(ctx: AttendanceContext, employeeId: number, y
     punchOut: record?.punchOutAt ? istMinutes(record.punchOutAt, ymd) : null,
     approved: {
       leave: leave ? (leave.halfDay ?? "FULL") : null,
-      wfh: reqs.some((r) => r.type === "WFH"),
+      wfh,
       onDuty: reqs.some((r) => r.type === "ON_DUTY"),
       permission: permission ? { start: hhmmToMinutes(permission.startTime!), end: hhmmToMinutes(permission.endTime!) } : null,
     },
     override: record?.statusOverride ?? null,
+    wfhTimed: wfhTimed ? { requirePunch: ctx.wfhHours.requirePunch } : null,
     dayOver: ymd < today,
     nowMinutes: ymd === today ? istMinutes(now, ymd) : undefined,
   };
@@ -236,10 +255,17 @@ export const PRESENT_LIKE: AttendanceStatus[] = ["PRESENT", "LATE", "HALF_DAY", 
 export async function recomputeRange(employeeId: number, from: string, to: string) {
   const today = istDate();
   const end = to < today ? to : addDays(today, -1);
-  if (from > end) return;
-  const ctx = await loadContext([employeeId], from, end);
+  const withToday = from <= today && to >= today;
+  if (from > end && !withToday) return;
+  const ctx = await loadContext([employeeId], from, withToday ? today : end);
   const after = new Date(Date.now() + 24 * 60 * 60 * 1000);
   for (let d = from; d <= end; d = addDays(d, 1)) {
     await saveDay(employeeId, d, computeFromContext(ctx, employeeId, d, after));
+  }
+  // Today stays open, but a punch already made today is re-checked too (e.g. late against a
+  // corrected shift), so lists that read the stored status agree with the live views.
+  if (withToday) {
+    const view = computeFromContext(ctx, employeeId, today);
+    if (view.record) await saveDay(employeeId, today, view);
   }
 }

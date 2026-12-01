@@ -15,6 +15,7 @@ import { decideRequests, loadRequestDetail } from "@/lib/actions/requests";
 import type { RequestDetail } from "@/lib/requests";
 import type { AttendanceStatus } from "@prisma/client";
 import { formatDate, WEEKDAYS, weekdayOf } from "@/lib/time";
+import { canDecideStep, isFirstStepApproval, waitingLabel, type ApproverLevel } from "@/lib/approval-flow";
 import { cn } from "@/lib/utils";
 import { fmtNum, formatMinutes, minutesBetween, REQUEST_STATUS_META } from "@/lib/validations/requests";
 import { AttachmentLink, requestWhen } from "./request-meta";
@@ -22,7 +23,19 @@ import { DrawerContent, drawerBody, drawerDescription, drawerFooter, drawerHeade
 import { RequestStatusChip, RequestTypeChip } from "./request-chips";
 
 /** Approver's view of one request: who, what, balance impact, the attendance on those days, decide. */
-export function RequestDetailSheet({ id, onClose, currentUserId, isSuperAdmin }: { id: number | null; onClose: () => void; currentUserId: number; isSuperAdmin: boolean }) {
+export function RequestDetailSheet({
+  id,
+  onClose,
+  currentUserId,
+  isSuperAdmin,
+  level,
+}: {
+  id: number | null;
+  onClose: () => void;
+  currentUserId: number;
+  isSuperAdmin: boolean;
+  level: ApproverLevel;
+}) {
   const router = useRouter();
   const [detail, setDetail] = useState<RequestDetail | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -54,6 +67,9 @@ export function RequestDetailSheet({ id, onClose, currentUserId, isSuperAdmin }:
   const open = r ? r.status === "PENDING" || r.status === "CANCEL_REQUESTED" : false;
   const own = !!r && r.employee.userId === currentUserId && !isSuperAdmin;
   const cancelling = r?.status === "CANCEL_REQUESTED";
+  // Their turn under the approval flow; a team lead's approval of a two-step request forwards it.
+  const decidable = open && !own && !!r && canDecideStep(r.nextStep, level);
+  const forwards = !!r && isFirstStepApproval(r.nextStep, level);
 
   const decide = (decision: "APPROVE" | "REJECT") =>
     start(async () => {
@@ -241,7 +257,26 @@ export function RequestDetailSheet({ id, onClose, currentUserId, isSuperAdmin }:
                 </ul>
               </section>
 
-              {open && !own && (
+              {open && r.firstApproverName && (
+                <section className="rounded-lg border border-line bg-surface px-4 py-3">
+                  <p className="flex items-start gap-2 text-body text-ink">
+                    <CircleCheck aria-hidden className="mt-0.5 size-4 shrink-0 text-st-present-fg" />
+                    <span>
+                      <span className="font-medium">Approved by {r.firstApproverName}</span> <span className="text-ink-3">· team lead, step 1 of 2</span>
+                    </span>
+                  </p>
+                  {r.firstComment && <p className="mt-1.5 border-l-2 border-line pl-3 text-body text-ink-2">{r.firstComment}</p>}
+                </section>
+              )}
+
+              {open && !own && !decidable && (
+                <p className="flex gap-2 rounded-md bg-sunken px-3 py-2.5 text-body text-ink-2">
+                  <Hourglass aria-hidden className="mt-0.5 size-4 shrink-0 text-ink-3" />
+                  {waitingLabel(r.nextStep, r.firstApproverName) ?? "Waiting for an admin"}. Only an admin can make this decision.
+                </p>
+              )}
+
+              {decidable && (
                 <div className="space-y-1.5">
                   <Label htmlFor="decision-comment" className="text-label text-ink">
                     Comment <span className="font-normal text-ink-3">(needed to reject)</span>
@@ -269,7 +304,7 @@ export function RequestDetailSheet({ id, onClose, currentUserId, isSuperAdmin }:
           )}
         </div>
 
-        {open && !own && (
+        {decidable && (
           <SheetFooter className={drawerFooter}>
             <Button variant="outline" className="text-danger hover:text-danger max-md:h-12 max-md:flex-1" onClick={() => decide("REJECT")} disabled={pending} aria-busy={deciding === "REJECT"}>
               {deciding === "REJECT" ? <Loader2 className="animate-spin" /> : <X />}
@@ -277,7 +312,7 @@ export function RequestDetailSheet({ id, onClose, currentUserId, isSuperAdmin }:
             </Button>
             <Button variant="mint" className="max-md:h-12 max-md:flex-1" onClick={() => decide("APPROVE")} disabled={pending} aria-busy={deciding === "APPROVE"}>
               {deciding === "APPROVE" ? <Loader2 className="animate-spin" /> : <Check />}
-              {cancelling ? "Approve cancellation" : "Approve"}
+              {cancelling ? "Approve cancellation" : forwards ? "Approve and send to admin" : "Approve"}
             </Button>
           </SheetFooter>
         )}

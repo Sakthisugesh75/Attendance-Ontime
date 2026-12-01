@@ -9,11 +9,13 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { recomputeRange } from "@/lib/attendance/service";
 import { writeAudit } from "@/lib/audit";
-import { recipientsFor } from "@/lib/access/recipients";
+import { approversFor, recipientsFor } from "@/lib/access/recipients";
+import { approverLevel, canDecideStep, isFirstStepApproval, nextStep, type ApprovalFlows, type NextStep } from "@/lib/approval-flow";
 import { notifyUsers } from "@/lib/notifications";
 import { prisma } from "@/lib/prisma";
 import { requestDetail, requestFormOptions, requestSummary, validateNewRequest, type RequestDetail, type RequestFormOptions } from "@/lib/requests";
 import { actionUser, canReachEmployee, Forbidden, hasPermission, type SessionUser } from "@/lib/session";
+import { getSetting } from "@/lib/settings";
 import { dbToYmd, istDate, ymdToDb } from "@/lib/time";
 import {
   ATTACHMENT_MAX_BYTES,
@@ -125,10 +127,10 @@ async function insertRequest(
   return r;
 }
 
-/** Tells everyone who may approve requests for the employee (never `exceptUserId`) about a new request. */
-async function notifyApprovers(r: DecidableRequest, s: Submission, exceptUserId: number, enteredBy?: string) {
+/** Tells whoever decides the request's current step (never `exceptUserId`) about a new request. */
+async function notifyApprovers(r: DecidableRequest, s: Submission, exceptUserId: number, step: NextStep, enteredBy?: string) {
   const summary = requestSummary({ ...s.v, days: s.days, leaveType: r.leaveType });
-  const approvers = (await recipientsFor("requests.approve", r.employeeId)).filter((id) => id !== exceptUserId);
+  const approvers = await approversFor(r.employeeId, step, exceptUserId);
   const label = REQUEST_TYPE_META[s.v.type].label.toLowerCase();
   await notifyUsers(approvers, {
     title: enteredBy ? `New ${label} request for ${r.employee.fullName} (entered by ${enteredBy})` : `New ${label} request from ${r.employee.fullName}`,
@@ -153,12 +155,23 @@ export async function createRequest(form: FormData): Promise<RequestResult> {
     if (!read.ok) return read;
     const { s } = read;
 
+    const flow = (await getSetting("approvals"))[s.v.type];
     const attachmentPath = s.attachment ? await storeAttachment(employeeId, s.attachment) : null;
     savedFile = attachmentPath;
-    const created = await prisma.$transaction((tx) => insertRequest(tx, { actorId: actor.id, employeeId, s, attachmentPath, enteredById: null }));
+    const { created, decided } = await prisma.$transaction(async (tx) => {
+      const created = await insertRequest(tx, { actorId: actor.id, employeeId, s, attachmentPath, enteredById: null });
+      // "No approval needed": approved on entry (the limits were already checked above).
+      const decided = flow === "AUTO" ? await applyDecision(tx, actor, created, "APPROVE", "", { auto: true }) : null;
+      return { created, decided };
+    });
     savedFile = null;
 
-    await notifyApprovers(created, s, actor.id);
+    if (decided) {
+      await settle(decided, null);
+      revalidate();
+      return { ok: true, id: created.id, message: `${REQUEST_TYPE_META[s.v.type].label} approved (no approval needed)`, warning: s.warning };
+    }
+    await notifyApprovers(created, s, actor.id, nextStep(flow, "PENDING", false));
     revalidate();
     return { ok: true, id: created.id, message: "Request sent for approval", warning: s.warning };
   } catch (err) {
@@ -205,30 +218,46 @@ export async function createRequestForEmployee(form: FormData): Promise<RequestR
     if (!read.ok) return read;
     const { s } = read;
 
+    // What "approve now" can do under the approval flow: approve outright, approve the team
+    // lead's step (the request then waits for an admin), or nothing (an admin must decide).
+    const flow = (await getSetting("approvals"))[s.v.type];
+    const step = nextStep(flow, "PENDING", false);
+    const level = approverLevel(actor);
+    const mode: "final" | "first" | "none" =
+      flow === "AUTO" ? "final" : !approve || !canDecideStep(step, level) ? "none" : isFirstStepApproval(step, level) ? "first" : "final";
+
     const attachmentPath = s.attachment ? await storeAttachment(employee.id, s.attachment) : null;
     savedFile = attachmentPath;
     const { created, decided } = await prisma.$transaction(async (tx) => {
       const created = await insertRequest(tx, { actorId: actor.id, employeeId: employee.id, s, attachmentPath, enteredById: actor.id });
-      const decided = approve ? await applyDecision(tx, actor, created, "APPROVE", "") : null;
+      if (mode === "first") await applyFirstStep(tx, actor, created, "");
+      const decided = mode === "final" ? await applyDecision(tx, actor, created, "APPROVE", "", { auto: flow === "AUTO" && !approve }) : null;
       return { created, decided };
     });
     savedFile = null;
 
     const summary = requestSummary({ ...s.v, days: s.days, leaveType: created.leaveType });
-    const notice = { title: enteredNoticeTitle(s.v.type, approve), body: `${summary}\nReason: ${s.v.reason}\nEntered by ${actor.name}`, link: "/requests" };
+    const label = REQUEST_TYPE_META[s.v.type].label;
+    const notice = {
+      title: mode === "first" ? `${label} request approved by ${actor.name}, waiting for an admin` : enteredNoticeTitle(s.v.type, mode === "final"),
+      body: `${summary}\nReason: ${s.v.reason}\nEntered by ${actor.name}`,
+      link: "/requests",
+    };
     if (decided) await settle(decided, notice);
     else {
       if (employee.userId) await notifyUsers([employee.userId], notice).catch((e) => console.error("notify failed", e));
-      await notifyApprovers(created, s, actor.id, actor.name);
+      await notifyApprovers(created, s, actor.id, mode === "first" ? "ADMIN" : step, actor.name);
     }
     revalidate();
-    const label = REQUEST_TYPE_META[s.v.type].label;
-    return {
-      ok: true,
-      id: created.id,
-      message: approve ? `${label} recorded and approved for ${employee.fullName}` : `${label} request recorded for ${employee.fullName}`,
-      warning: s.warning,
-    };
+    const message =
+      mode === "final"
+        ? `${label} recorded and approved for ${employee.fullName}`
+        : mode === "first"
+          ? `${label} recorded for ${employee.fullName} · sent to an admin for final approval`
+          : approve
+            ? `${label} recorded for ${employee.fullName} · an admin approves ${label.toLowerCase()} requests`
+            : `${label} request recorded for ${employee.fullName}`;
+    return { ok: true, id: created.id, message, warning: s.warning };
   } catch (err) {
     if (savedFile) await unlink(path.join(STORAGE, savedFile)).catch(() => {});
     if (err instanceof Forbidden || err instanceof DecisionError) return fail(err.message);
@@ -311,7 +340,8 @@ export async function requestCancellation(id: number, reason: string): Promise<R
       return tx.attendanceRequest.findUniqueOrThrow({ where: { id }, include: { leaveType: true, employee: { select: { fullName: true } } } });
     });
 
-    const approvers = (await recipientsFor("requests.approve", r.employeeId)).filter((u) => u !== actor.id);
+    const flow = (await getSetting("approvals"))[r.type];
+    const approvers = await approversFor(r.employeeId, nextStep(flow, "CANCEL_REQUESTED", false), actor.id);
     await notifyUsers(approvers, {
       title: `${updated.employee.fullName} wants to cancel an approved request`,
       body: `${requestSummary({ type: updated.type, fromDate: dbToYmd(updated.fromDate), toDate: dbToYmd(updated.toDate), days: updated.days === null ? null : Number(updated.days), leaveType: updated.leaveType })}\nReason: ${parsedReason.data}`,
@@ -331,16 +361,46 @@ export async function requestCancellation(id: number, reason: string): Promise<R
 class DecisionError extends Error {}
 
 type Decided = { employeeId: number; userId: number | null; from: string; to: string; title: string; body: string };
+/** A team lead's approval of the first of two steps: the request now waits for an admin. */
+type Forwarded = { id: number; employeeId: number; userId: number | null; name: string; label: string; summary: string };
+type Outcome = { final: Decided } | { forwarded: Forwarded };
 
-async function decideOne(actor: SessionUser, id: number, decision: "APPROVE" | "REJECT", comment: string): Promise<Decided> {
+const summaryOf = (r: DecidableRequest) =>
+  requestSummary({ type: r.type, fromDate: dbToYmd(r.fromDate), toDate: dbToYmd(r.toDate), days: r.days === null ? null : Number(r.days), leaveType: r.leaveType, startTime: r.startTime, endTime: r.endTime });
+
+async function decideOne(actor: SessionUser, id: number, decision: "APPROVE" | "REJECT", comment: string, flows: ApprovalFlows): Promise<Outcome> {
   const r = await prisma.attendanceRequest.findUnique({ where: { id }, include: decideInclude });
   if (!r) throw new DecisionError("This request no longer exists.");
   // Approvers decide only for people in their reach, and never their own request (unless Super Admin).
   if (!(await canReachEmployee(actor, r.employeeId))) throw new DecisionError("That request is outside your team.");
   if (r.employee.userId === actor.id && !actor.isSuperAdmin) throw new DecisionError("You can't decide your own request.");
   if (r.status !== "PENDING" && r.status !== "CANCEL_REQUESTED") throw new DecisionError("Already decided.");
+  // The approval flow decides who may act at this step (Settings → Policies → Approval flow).
+  const step = nextStep(flows[r.type], r.status, !!r.firstApprovedAt);
+  const level = approverLevel(actor);
+  const label = REQUEST_TYPE_META[r.type].label;
+  if (!canDecideStep(step, level)) {
+    throw new DecisionError(r.firstApprovedAt ? "Approved by the team lead already. It's waiting for an admin." : `Only an admin can decide ${label.toLowerCase()} requests.`);
+  }
   if (decision === "REJECT" && comment.length < 3) throw new DecisionError("Add a comment saying why it's rejected.");
-  return prisma.$transaction((tx) => applyDecision(tx, actor, r, decision, comment));
+  if (decision === "APPROVE" && isFirstStepApproval(step, level)) {
+    await prisma.$transaction((tx) => applyFirstStep(tx, actor, r, comment));
+    return { forwarded: { id: r.id, employeeId: r.employeeId, userId: r.employee.userId, name: r.employee.fullName, label, summary: summaryOf(r) } };
+  }
+  return { final: await prisma.$transaction((tx) => applyDecision(tx, actor, r, decision, comment)) };
+}
+
+/** Records the team lead's approval (first of two steps); the request stays PENDING for an admin. */
+async function applyFirstStep(tx: Prisma.TransactionClient, actor: SessionUser, r: DecidableRequest, comment: string) {
+  const res = await tx.attendanceRequest.updateMany({
+    where: { id: r.id, status: "PENDING", firstApprovedAt: null },
+    data: { firstApproverId: actor.id, firstApprovedAt: new Date(), firstComment: comment || null },
+  });
+  if (res.count !== 1) throw new DecisionError("Someone else decided this request in the meantime.");
+  await writeAudit(
+    { actorId: actor.id, action: "APPROVE_STEP", entity: "AttendanceRequest", entityId: r.id, before: { status: "PENDING" }, after: { status: "PENDING", waitingFor: "admin" }, reason: comment || null },
+    tx,
+  );
 }
 
 /**
@@ -348,7 +408,16 @@ async function decideOne(actor: SessionUser, id: number, decision: "APPROVE" | "
  * approver), leave balance, regularized punches and the audit rows. Shared by the approvals
  * inbox and by HR recording a request that is approved on the spot.
  */
-async function applyDecision(tx: Prisma.TransactionClient, actor: SessionUser, r: DecidableRequest, decision: "APPROVE" | "REJECT", comment: string): Promise<Decided> {
+async function applyDecision(
+  tx: Prisma.TransactionClient,
+  actor: SessionUser,
+  r: DecidableRequest,
+  decision: "APPROVE" | "REJECT",
+  comment: string,
+  opts: { auto?: boolean } = {},
+): Promise<Decided> {
+  // "No approval needed": no approver is named, and the comment says why.
+  if (opts.auto) comment = "Approved automatically: this request type needs no approval.";
   const id = r.id;
   const from = dbToYmd(r.fromDate);
   const to = dbToYmd(r.toDate);
@@ -361,7 +430,7 @@ async function applyDecision(tx: Prisma.TransactionClient, actor: SessionUser, r
   // Guard against two approvers deciding at once.
   const res = await tx.attendanceRequest.updateMany({
     where: { id, status: r.status },
-    data: { status: next, approverId: actor.id, decidedAt: new Date(), decisionComment: comment || null },
+    data: { status: next, approverId: opts.auto ? null : actor.id, decidedAt: new Date(), decisionComment: comment || null },
   });
   if (res.count !== 1) throw new DecisionError("Someone else decided this request in the meantime.");
 
@@ -433,9 +502,11 @@ async function applyDecision(tx: Prisma.TransactionClient, actor: SessionUser, r
 }
 
 /** After commit: the stored day statuses up to today, and the employee's bell (default: the decision). */
-async function settle(d: Decided, message?: { title: string; body: string; link: string }) {
+async function settle(d: Decided, message?: { title: string; body: string; link: string } | null) {
   const today = istDate();
   await recomputeRange(d.employeeId, d.from, d.to < today ? d.to : today).catch((e) => console.error("recompute failed", e));
+  // null: the employee made the change themselves; there's nothing to tell them.
+  if (message === null) return;
   if (d.userId) await notifyUsers([d.userId], message ?? { title: d.title, body: d.body, link: "/requests" }).catch((e) => console.error("notify failed", e));
 }
 
@@ -447,11 +518,15 @@ export async function decideRequests(input: DecisionInput): Promise<DecisionResu
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]!.message };
     const { ids, decision, comment } = parsed.data;
 
+    const flows = await getSetting("approvals");
     const done: Decided[] = [];
+    const forwarded: Forwarded[] = [];
     const failed: { id: number; error: string }[] = [];
     for (const id of [...new Set(ids)]) {
       try {
-        done.push(await decideOne(actor, id, decision, comment));
+        const out = await decideOne(actor, id, decision, comment, flows);
+        if ("final" in out) done.push(out.final);
+        else forwarded.push(out.forwarded);
       } catch (err) {
         if (err instanceof DecisionError) failed.push({ id, error: err.message });
         else {
@@ -462,11 +537,28 @@ export async function decideRequests(input: DecisionInput): Promise<DecisionResu
     }
 
     for (const d of done) await settle(d);
+    for (const f of forwarded) {
+      const body = comment ? `${f.summary}\nComment: ${comment}` : f.summary;
+      if (f.userId) await notifyUsers([f.userId], { title: `${f.label} request approved by ${actor.name}, waiting for an admin`, body, link: "/requests" }).catch((e) => console.error("notify failed", e));
+      const admins = await approversFor(f.employeeId, "ADMIN", actor.id);
+      await notifyUsers(admins, { title: `${f.name}'s ${f.label.toLowerCase()} request needs your final approval`, body: `${body}\nApproved by ${actor.name}`, link: `/requests?view=approvals&id=${f.id}` }).catch((e) =>
+        console.error("notify failed", e),
+      );
+    }
     revalidate();
 
-    if (!done.length) return { ok: false, error: failed[0]?.error ?? "Nothing was decided." };
+    const count = done.length + forwarded.length;
+    if (!count) return { ok: false, error: failed[0]?.error ?? "Nothing was decided." };
     const verb = decision === "APPROVE" ? "Approved" : "Rejected";
-    return { ok: true, message: done.length === 1 ? verb : `${verb} ${done.length} requests`, failed };
+    const message =
+      forwarded.length && !done.length
+        ? forwarded.length === 1
+          ? "Approved · sent to an admin for final approval"
+          : `Approved ${forwarded.length} · sent to an admin for final approval`
+        : count === 1
+          ? verb
+          : `${verb} ${count} requests`;
+    return { ok: true, message, failed };
   } catch (err) {
     if (err instanceof Forbidden) return { ok: false, error: err.message };
     console.error("decideRequests failed", err);

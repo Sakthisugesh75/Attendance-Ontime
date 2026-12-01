@@ -45,7 +45,7 @@ async function Section({ tab, isSuperAdmin }: { tab: SettingsTab; isSuperAdmin: 
     case "leave-types":
       return <LeaveTypesSection data={await leaveTypesData()} />;
     case "policies":
-      return <PoliciesSection caps={await policiesData()} />;
+      return <PoliciesSection {...await policiesData()} />;
     case "branches":
       return <BranchesSection branches={await branchesData()} />;
     case "punching":

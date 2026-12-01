@@ -2,6 +2,7 @@ import { Inbox } from "lucide-react";
 import { EmptyState, PageHeader, Panel } from "@/components/layout/page-header";
 import { RequestsView } from "@/components/requests/requests-view";
 import { prisma } from "@/lib/prisma";
+import { approverLevel } from "@/lib/approval-flow";
 import { getBalances, listApprovals, listMyRequests, requestFormOptions } from "@/lib/requests";
 import { hasPermission, requireUser, scopeEmployeeIds } from "@/lib/session";
 import { istDate } from "@/lib/time";
@@ -66,6 +67,7 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
               employees: employees.map((e) => ({ id: e.id, name: e.fullName, code: e.code })),
               currentUserId: user.id,
               isSuperAdmin: user.isSuperAdmin,
+              level: approverLevel(user),
               initialId: Number.isInteger(initialId) && initialId > 0 ? initialId : null,
               selfEmployeeId: user.employeeId,
             }

@@ -8,6 +8,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { recomputeRange } from "@/lib/attendance/service";
 import { ruleInForce, type WeeklyOffPattern } from "@/lib/attendance/weekly-off";
+import { approvalFlowsSchema, type ApprovalFlows } from "@/lib/approval-flow";
 import { writeAudit } from "@/lib/audit";
 import { prisma } from "@/lib/prisma";
 import { actionUser, Forbidden } from "@/lib/session";
@@ -32,6 +33,8 @@ import {
   groupWeeklyOffSchema,
   type GroupWeeklyOffInput,
   exportFormatSchema,
+  wfhHoursSchema,
+  type WfhHours,
   type ExportFormat,
   type CapsFormInput,
   type CompanyFormInput,
@@ -175,6 +178,58 @@ export async function saveCaps(input: CapsFormInput): Promise<SettingsResult> {
     await writeAudit({ actorId: actor.id, action: "UPDATE", entity: "Setting", entityId: "caps", before, after: parsed.data });
     revalidateSettings();
     return ok("Policies saved");
+  });
+}
+
+/**
+ * Who approves each request type. Applies to requests from now on and to ones still waiting
+ * (a pending request follows the current flow); decided requests are never touched.
+ */
+export async function saveApprovalFlows(input: ApprovalFlows): Promise<SettingsResult> {
+  return guarded("saveApprovalFlows", async () => {
+    const actor = await actionUser("settings.manage");
+    const parsed = approvalFlowsSchema.safeParse(input);
+    if (!parsed.success) return zodFail(parsed.error);
+    const before = await getSetting("approvals");
+    await setSetting("approvals", parsed.data);
+    await writeAudit({ actorId: actor.id, action: "UPDATE", entity: "Setting", entityId: "approvals", before, after: parsed.data });
+    revalidateSettings();
+    revalidatePath("/requests");
+    return ok("Approval flow saved");
+  });
+}
+
+/** How far back saved WFH days are re-checked when the WFH hours change. */
+const WFH_RECHECK_DAYS = 62;
+
+/**
+ * WFH working hours. Saving re-checks the approved WFH days of the last two months, so the stored
+ * statuses (lists, reports) match the new times; older days keep the result they had.
+ */
+export async function saveWfhHours(input: WfhHours): Promise<SettingsResult> {
+  return guarded("saveWfhHours", async () => {
+    const actor = await actionUser("settings.manage");
+    const parsed = wfhHoursSchema.safeParse(input);
+    if (!parsed.success) return zodFail(parsed.error);
+    const before = await getSetting("wfhHours");
+    await setSetting("wfhHours", parsed.data);
+    await writeAudit({ actorId: actor.id, action: "UPDATE", entity: "Setting", entityId: "wfhHours", before, after: parsed.data });
+
+    const today = istDate();
+    const from = addDays(today, -WFH_RECHECK_DAYS);
+    const wfh = await prisma.attendanceRequest.findMany({
+      where: { type: "WFH", status: { in: ["APPROVED", "CANCEL_REQUESTED"] }, toDate: { gte: ymdToDb(from) }, fromDate: { lte: ymdToDb(today) } },
+      select: { employeeId: true, fromDate: true, toDate: true },
+    });
+    for (const r of wfh) {
+      const start = dbToYmd(r.fromDate) > from ? dbToYmd(r.fromDate) : from;
+      const end = dbToYmd(r.toDate) < today ? dbToYmd(r.toDate) : today;
+      await recomputeRange(r.employeeId, start, end);
+    }
+
+    revalidateSettings();
+    revalidatePath("/dashboard");
+    return ok(parsed.data.enabled ? "WFH hours saved" : "WFH hours switched off");
   });
 }
 

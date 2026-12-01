@@ -52,12 +52,24 @@ async function requestWfh(page: Page, identifier: string, reason: string): Promi
   return Number((await item.getAttribute("data-testid"))!.replace("request-", ""));
 }
 
+/** Admin: Settings → Policies → Approval flow for Work from home. */
+async function setWfhFlow(page: Page, label: string) {
+  await page.goto("/settings?tab=policies");
+  await page.getByRole("combobox", { name: "Work from home" }).click();
+  await page.getByRole("option", { name: label, exact: true }).click();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByText("Approval flow saved")).toBeVisible();
+}
+
 const ids: { anithaRequest: number; meenaRequest: number; meena: number; anitha: number } = { anithaRequest: 0, meenaRequest: 0, meena: 0, anitha: 0 };
 
 test.describe.configure({ mode: "serial" });
 
-test("setup: Anitha (in Karthik's team) and Meena (outside it) each ask for WFH", async ({ browser }) => {
+test("setup: WFH needs the team lead, then an admin; Anitha (in Karthik's team) and Meena (outside it) each ask for WFH", async ({ browser }) => {
   let page = await fresh(browser);
+  await signIn(page, "admin", "admin");
+  await setWfhFlow(page, "Team lead, then admin");
+  page = await fresh(browser, page);
   ids.anithaRequest = await requestWfh(page, "anitha@example.com", "Team scope check: Anitha");
   page = await fresh(browser, page);
   ids.meenaRequest = await requestWfh(page, "meena@example.com", "Team scope check: Meena");
@@ -153,7 +165,7 @@ test("a Team Lead is refused outside their team: profile, attendance, exports, r
   await expect(page.getByText("You don't have permission to do that.")).toBeVisible();
   await expect(page.getByText("Team scope check: Meena")).toHaveCount(0);
 
-  // Approve the team member's request through the UI, recording the server action call...
+  // Approve the team member's request (step 1 of 2) through the UI, recording the server action call...
   let action: { url: string; headers: Record<string, string>; body: string } | null = null;
   page.on("request", (req) => {
     const id = req.headers()["next-action"];
@@ -162,8 +174,8 @@ test("a Team Lead is refused outside their team: profile, attendance, exports, r
   await page.goto(`/requests?view=approvals&id=${ids.anithaRequest}`);
   const drawer = page.getByRole("dialog");
   await expect(drawer.getByText("Team scope check: Anitha")).toBeVisible();
-  await drawer.getByRole("button", { name: "Approve", exact: true }).click();
-  await expect(page.getByText("Approved", { exact: true }).first()).toBeVisible();
+  await drawer.getByRole("button", { name: "Approve and send to admin" }).click();
+  await expect(page.getByText("Approved · sent to an admin for final approval")).toBeVisible();
   expect(action).not.toBeNull();
   expect(action!.body).toContain(`[${ids.anithaRequest}]`);
 
@@ -198,11 +210,44 @@ test("an employee without permissions is blocked; HR still reaches everyone and 
   await page.goto("/muster?month=2026-10");
   const grid = page.getByRole("list", { name: "Attendance in Oct 2026" });
   for (const name of [...TEAM, ...OUTSIDERS]) await expect(grid.getByRole("img", { name: new RegExp(`^${name}, Oct 2026`) })).toBeVisible();
+  // Anitha's WFH was approved by Karthik (step 1); HR, an admin, gives the final approval.
+  await page.goto(`/requests?view=approvals&id=${ids.anithaRequest}`);
+  const step2 = page.getByRole("dialog");
+  await expect(step2.getByText("Approved by Karthik Selvam")).toBeVisible();
+  await step2.getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(page.getByText("Approved", { exact: true }).first()).toBeVisible();
+
   await page.goto(`/requests?view=approvals&id=${ids.meenaRequest}`);
   const drawer = page.getByRole("dialog");
   await expect(drawer.getByText("Team scope check: Meena")).toBeVisible();
   await drawer.getByLabel(/Comment/).fill("Scope test: not needed");
   await drawer.getByRole("button", { name: "Reject", exact: true }).click();
   await expect(page.getByText("Rejected", { exact: true }).first()).toBeVisible();
+  await page.context().close();
+});
+
+test("WFH back to admin only: the team lead sees the request but can't decide it", async ({ browser }) => {
+  let page = await fresh(browser);
+  await signIn(page, "admin", "admin");
+  await setWfhFlow(page, "Admin only");
+  page = await fresh(browser, page);
+  const divyaRequest = await requestWfh(page, "divya@example.com", "Admin-only check: Divya");
+
+  page = await fresh(browser, page);
+  await signIn(page, "karthik@example.com", "Employee@123");
+  await page.goto("/requests?view=approvals");
+  await expect(page.getByText("Admin-only check: Divya").first()).toBeVisible();
+  await expect(page.getByText("Waiting for an admin").first()).toBeVisible();
+  await page.goto(`/requests?view=approvals&id=${divyaRequest}`);
+  const drawer = page.getByRole("dialog");
+  await expect(drawer.getByText("Only an admin can make this decision.")).toBeVisible();
+  await expect(drawer.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
+
+  // HR (an admin) decides it.
+  page = await fresh(browser, page);
+  await signIn(page, "hr@example.com", "Hr@12345");
+  await page.goto(`/requests?view=approvals&id=${divyaRequest}`);
+  await page.getByRole("dialog").getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(page.getByText("Approved", { exact: true }).first()).toBeVisible();
   await page.context().close();
 });

@@ -23,7 +23,7 @@ const HINTS: Record<SettingsTab, string> = {
   "working-week": "Weekly offs, custom days",
   shifts: "Timings and thresholds",
   "leave-types": "Quotas and balances",
-  policies: "WFH and permission caps",
+  policies: "Approvals and limits",
   branches: "Offices, locations, addresses",
   punching: "Location check and selfie",
   organisation: "Departments, designations",

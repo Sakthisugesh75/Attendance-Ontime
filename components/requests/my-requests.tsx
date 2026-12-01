@@ -23,6 +23,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cancelRequest, requestCancellation } from "@/lib/actions/requests";
 import type { RequestRow } from "@/lib/requests";
 import { formatDate } from "@/lib/time";
+import { waitingLabel } from "@/lib/approval-flow";
 import { cn } from "@/lib/utils";
 import { REQUEST_TYPE_META } from "@/lib/validations/requests";
 import { AttachmentLink, requestWhen } from "./request-meta";
@@ -47,7 +48,7 @@ function DecisionLine({ r }: { r: RequestRow }) {
       <p className="flex items-start gap-2 text-caption text-ink-2">
         <Icon aria-hidden className={cn("mt-px size-3.5 shrink-0", DECISION_TONE[r.status])} />
         <span className="min-w-0 tabular-nums">
-          {r.approverName ?? "HR"}
+          {r.approverName ?? (r.status === "APPROVED" ? "Approved automatically" : "HR")}
           {r.decidedAt ? ` · ${r.decidedAt}` : ""}
         </span>
       </p>
@@ -168,6 +169,12 @@ export function MyRequests({ rows, onNew }: { rows: RequestRow[]; onNew: () => v
                     )}
                     {r.hasAttachment && <AttachmentLink id={r.id} />}
                   </div>
+                  {waitingLabel(r.nextStep, r.firstApproverName) && (
+                    <p className="mt-3 flex items-start gap-2 rounded-md bg-sunken px-3 py-2 text-caption text-ink-2">
+                      <Hourglass aria-hidden className="mt-px size-3.5 shrink-0 text-st-pending" />
+                      {waitingLabel(r.nextStep, r.firstApproverName)}
+                    </p>
+                  )}
                   {(r.decisionComment || (r.decidedAt && r.status !== "PENDING")) && <DecisionLine r={r} />}
                 </div>
                 </div>

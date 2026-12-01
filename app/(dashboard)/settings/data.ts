@@ -1,5 +1,6 @@
 import "server-only";
 import { ruleInForce, type WeeklyOffPattern } from "@/lib/attendance/weekly-off";
+import { permissionHolders } from "@/lib/access/recipients";
 import { prisma } from "@/lib/prisma";
 import { getSettings } from "@/lib/settings";
 import { dbToYmd, istDate } from "@/lib/time";
@@ -156,8 +157,13 @@ export type LeaveTypesData = Awaited<ReturnType<typeof leaveTypesData>>;
 export type LeaveTypeRow = LeaveTypesData["types"][number];
 export type QuotaRuleRow = LeaveTypesData["rules"][number];
 
+/** Caps, the approval flow per request type, and who counts as an admin or a team lead approver. */
 export async function policiesData() {
-  return (await getSettings("caps")).caps;
+  const [{ caps, approvals, wfhHours }, holders] = await Promise.all([getSettings("caps", "approvals", "wfhHours"), permissionHolders("requests.approve")]);
+  const users = await prisma.user.findMany({ where: { id: { in: holders.map((h) => h.userId) } }, select: { id: true, name: true, employee: { select: { fullName: true } } } });
+  const name = new Map(users.map((u) => [u.id, u.employee?.fullName || u.name]));
+  const names = (admin: boolean) => holders.filter((h) => h.admin === admin).map((h) => name.get(h.userId) ?? "").filter(Boolean).sort();
+  return { caps, approvals, wfhHours, approvers: { admins: names(true), leads: names(false) } };
 }
 
 export async function punchingData() {

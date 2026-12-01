@@ -1,7 +1,8 @@
 import "server-only";
 import type { z } from "zod";
+import { approvalFlowsSchema, DEFAULT_APPROVAL_FLOWS } from "@/lib/approval-flow";
 import { prisma } from "@/lib/prisma";
-import { capsSchema, companySchema, exportFormatSchema, geofenceSchema, punchSchema } from "@/lib/validations/settings";
+import { capsSchema, companySchema, exportFormatSchema, geofenceSchema, punchSchema, wfhHoursSchema } from "@/lib/validations/settings";
 
 /**
  * Every setting key with its schema and default. Stored as JSON rows in CompanySetting.
@@ -13,6 +14,10 @@ export const settingSchemas = {
   punch: punchSchema,
   caps: capsSchema,
   exportFormat: exportFormatSchema,
+  /** Who approves each request type (Settings → Policies) */
+  approvals: approvalFlowsSchema,
+  /** Working hours on WFH days (Settings → Policies) */
+  wfhHours: wfhHoursSchema,
 } as const;
 
 export type SettingKey = keyof typeof settingSchemas;
@@ -25,6 +30,8 @@ export const settingDefaults: { [K in SettingKey]: SettingValue<K> } = {
   punch: { selfieRequired: false },
   caps: { wfhPerMonth: 4, permissionPerMonth: 2, permissionMaxMinutes: 120 },
   exportFormat: { showLogo: true, showAddress: true, headerNote: "", footerNote: "", signatures: [], pdfOrientation: "landscape", hiddenColumns: {} },
+  approvals: DEFAULT_APPROVAL_FLOWS,
+  wfhHours: { enabled: false, start: "10:00", end: "19:00", requirePunch: true },
 };
 
 export async function getSetting<K extends SettingKey>(key: K): Promise<SettingValue<K>> {

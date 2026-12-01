@@ -139,6 +139,7 @@ model User {
   auditLogs       AuditLog[]
   approvals       AttendanceRequest[]  @relation("approver")
   enteredRequests AttendanceRequest[]  @relation("enteredBy")
+  firstApprovals  AttendanceRequest[]  @relation("firstApprover")
   imports         ImportBatch[]
   reviewedReports DailyReport[]        @relation("reportReviewer")
   announcements   Announcement[]
@@ -439,6 +440,10 @@ model AttendanceRequest {
   decisionComment String?         @db.VarChar(500)
   /// Set when HR / a manager entered the request for the employee (it is approved on entry)
   enteredById     Int?
+  /// Two-step approval: the team lead's approval (the request stays PENDING until an admin decides)
+  firstApproverId Int?
+  firstApprovedAt DateTime?       @db.DateTime(3)
+  firstComment    String?         @db.VarChar(500)
   createdAt       DateTime        @default(now()) @db.DateTime(3)
   updatedAt       DateTime        @updatedAt @db.DateTime(3)
 
@@ -446,6 +451,7 @@ model AttendanceRequest {
   leaveType LeaveType? @relation(fields: [leaveTypeId], references: [id])
   approver  User?      @relation("approver", fields: [approverId], references: [id])
   enteredBy User?      @relation("enteredBy", fields: [enteredById], references: [id])
+  firstApprover User?  @relation("firstApprover", fields: [firstApproverId], references: [id])
 
   @@index([employeeId, fromDate])
   @@index([status, type])

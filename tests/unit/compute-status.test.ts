@@ -169,3 +169,36 @@ describe("off days and overrides", () => {
     expect(computeDayStatus(day({ joiningDate: "2026-12-01", override: "ABSENT" })).status).toBe("NOT_JOINED");
   });
 });
+
+describe("WFH with its own working hours (10:00–19:00)", () => {
+  const wfhDay = (over: Partial<DayInput> = {}) =>
+    day({ approved: approved({ wfh: true }), timing: { start: t("10:00"), end: t("19:00"), fullDayMinutes: 480 }, wfhTimed: { requirePunch: true }, ...over });
+
+  it("on time and a full day stays WFH", () => {
+    const r = computeDayStatus(wfhDay({ punchIn: t("10:05"), punchOut: t("19:00") }));
+    expect(r.status).toBe("WFH");
+    expect(r.lateMinutes).toBe(0);
+  });
+  it("counts late against the WFH start, and keeps the day WFH", () => {
+    const r = computeDayStatus(wfhDay({ punchIn: t("11:00"), punchOut: t("19:30") }));
+    expect(r.status).toBe("WFH");
+    expect(r.lateMinutes).toBe(60);
+    expect(r.flags).toContain("LATE");
+  });
+  it("short days count like office days", () => {
+    expect(computeDayStatus(wfhDay({ punchIn: t("10:00"), punchOut: t("15:00") })).status).toBe("HALF_DAY");
+    expect(computeDayStatus(wfhDay({ punchIn: t("10:00"), punchOut: t("12:00") })).status).toBe("ABSENT");
+  });
+  it("no punch: nothing yet during the day, absent once it's over", () => {
+    expect(computeDayStatus(wfhDay({ dayOver: false })).status).toBeNull();
+    expect(computeDayStatus(wfhDay()).status).toBe("ABSENT");
+  });
+  it("without the punch requirement a WFH day with no punch is still WFH", () => {
+    expect(computeDayStatus(wfhDay({ wfhTimed: { requirePunch: false } })).status).toBe("WFH");
+  });
+  it("without WFH hours an approved WFH day is WFH with no late check", () => {
+    const r = computeDayStatus(day({ approved: approved({ wfh: true }), punchIn: t("12:00"), punchOut: t("14:00") }));
+    expect(r.status).toBe("WFH");
+    expect(r.lateMinutes).toBe(0);
+  });
+});

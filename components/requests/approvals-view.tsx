@@ -26,6 +26,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { decideRequests } from "@/lib/actions/requests";
 import type { RequestRow } from "@/lib/requests";
 import { formatDate } from "@/lib/time";
+import { canDecideStep, waitingLabel, type ApproverLevel } from "@/lib/approval-flow";
 import { cn } from "@/lib/utils";
 import { REQUEST_TYPE_META, REQUEST_TYPES, type ApprovalParams } from "@/lib/validations/requests";
 import { requestWhen } from "./request-meta";
@@ -47,6 +48,7 @@ export function ApprovalsView({
   employees,
   currentUserId,
   isSuperAdmin,
+  level,
   initialId,
 }: {
   rows: RequestRow[];
@@ -55,6 +57,7 @@ export function ApprovalsView({
   employees: { id: number; name: string; code: string }[];
   currentUserId: number;
   isSuperAdmin: boolean;
+  level: ApproverLevel;
   initialId: number | null;
 }) {
   const router = useRouter();
@@ -67,7 +70,8 @@ export function ApprovalsView({
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkComment, setBulkComment] = useState("");
 
-  const canDecide = (r: RequestRow) => (r.status === "PENDING" || r.status === "CANCEL_REQUESTED") && (r.employee.userId !== currentUserId || isSuperAdmin);
+  // Open, not their own, and their turn under the approval flow (an admin-only step waits for an admin).
+  const canDecide = (r: RequestRow) => canDecideStep(r.nextStep, level) && (r.employee.userId !== currentUserId || isSuperAdmin);
 
   const setParams = (patch: Record<string, string | undefined>) => {
     const next = new URLSearchParams(searchParams.toString());
@@ -127,7 +131,16 @@ export function ApprovalsView({
           </span>
         ),
       },
-      { id: "status", header: "Status", cell: ({ row: { original: r } }) => <RequestStatusChip status={r.status} /> },
+      {
+        id: "status",
+        header: "Status",
+        cell: ({ row: { original: r } }) => (
+          <span className="flex flex-col items-start gap-1">
+            <RequestStatusChip status={r.status} />
+            <WaitingNote r={r} />
+          </span>
+        ),
+      },
       {
         id: "open",
         header: () => <span className="sr-only">Review</span>,
@@ -309,6 +322,7 @@ export function ApprovalsView({
                         </span>
                         <span className="mt-1 line-clamp-1 block text-m-caption text-ink-2">{r.reason}</span>
                         {r.enteredByName && <span className="mt-0.5 block truncate text-m-caption text-ink-3">Entered by {r.enteredByName}</span>}
+                        <WaitingNote r={r} />
                       </span>
                       <ChevronRight aria-hidden className="mt-1 size-4 shrink-0 text-ink-3" />
                     </button>
@@ -320,7 +334,7 @@ export function ApprovalsView({
         )}
       </Panel>
 
-      <RequestDetailSheet id={detailId} onClose={() => setDetailId(null)} currentUserId={currentUserId} isSuperAdmin={isSuperAdmin} />
+      <RequestDetailSheet id={detailId} onClose={() => setDetailId(null)} currentUserId={currentUserId} isSuperAdmin={isSuperAdmin} level={level} />
 
       <AlertDialog open={bulkOpen} onOpenChange={setBulkOpen}>
         <AlertDialogContent>
@@ -353,4 +367,10 @@ export function ApprovalsView({
       </AlertDialog>
     </>
   );
+}
+
+/** "Waiting for an admin" / "Approved by Karthik · waiting for an admin" under the status, when the flow says so. */
+function WaitingNote({ r }: { r: RequestRow }) {
+  const text = waitingLabel(r.nextStep, r.firstApproverName);
+  return text ? <span className="block max-w-56 text-caption text-ink-3">{text}</span> : null;
 }
