@@ -259,7 +259,10 @@ function missingNote(h: DayHint | undefined): string | null {
   return null;
 }
 
-/** Employees with a login who punched in on `ymd` and haven't sent that day's report. */
+/**
+ * Employees with a login who worked on `ymd` (punched in, or an approved WFH / on duty covers it)
+ * and haven't sent that day's report.
+ */
 export async function punchedInWithoutReport(ymd: string) {
   const day = ymdToDb(ymd);
   const [people, roleDefault] = await Promise.all([
@@ -267,15 +270,26 @@ export async function punchedInWithoutReport(ymd: string) {
       where: {
         deletedAt: null,
         userId: { not: null },
-        attendance: { some: { date: day, punchInAt: { not: null } } },
+        OR: [
+          { attendance: { some: { date: day, punchInAt: { not: null } } } },
+          { requests: { some: { type: { in: ["WFH", "ON_DUTY"] }, status: "APPROVED", fromDate: { lte: day }, toDate: { gte: day } } } },
+        ],
         dailyReports: { none: { date: day } },
       },
-      select: { id: true, userId: true, fullName: true, ...REPORT_RULE_SELECT },
+      select: { id: true, userId: true, fullName: true, attendance: { where: { date: day, punchInAt: { not: null } }, select: { id: true } }, ...REPORT_RULE_SELECT },
     }),
     employeeRoleReports(),
   ]);
   // Only people who are expected to report get the reminder.
-  return people.filter((p) => reportExpected(p, roleDefault)).map(({ id, userId, fullName }) => ({ id, userId, fullName }));
+  const expected = people.filter((p) => reportExpected(p, roleDefault));
+  // No punch: only when the day really is a WFH / on-duty working day (not a holiday or weekly off inside the request).
+  const remoteOnly = expected.filter((p) => !p.attendance.length).map((p) => p.id);
+  const ctx = remoteOnly.length ? await loadContext(remoteOnly, ymd, ymd) : null;
+  const remoteDay = (id: number) => {
+    const status = computeFromContext(ctx!, id, ymd).status;
+    return status === "WFH" || status === "ON_DUTY";
+  };
+  return expected.filter((p) => p.attendance.length || remoteDay(p.id)).map(({ id, userId, fullName }) => ({ id, userId, fullName }));
 }
 
 /** Who a report list covers: the viewer's reach, narrowed by the Reports filters. */

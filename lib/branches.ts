@@ -2,7 +2,7 @@ import "server-only";
 import type { BranchOffice } from "@/lib/branch-rules";
 import { prisma } from "@/lib/prisma";
 
-const office = { id: true, name: true, lat: true, lng: true, radiusMeters: true } as const;
+const office = { id: true, name: true, lat: true, lng: true, radiusMeters: true, officeIps: true } as const;
 
 /** Active branches for pickers, main first. */
 export async function branchOptions() {
@@ -25,6 +25,6 @@ export async function punchOffices(employeeId: number): Promise<{ home: BranchOf
   });
   const home = e?.branch?.active ? e.branch : e?.branch ? null : await prisma.branch.findFirst({ where: { isMain: true, active: true }, select: office });
   const extras = (e?.punchBranches ?? []).map((p) => p.branch).filter((b) => b.active && b.id !== home?.id);
-  const strip = (b: BranchOffice & { active?: boolean }): BranchOffice => ({ id: b.id, name: b.name, lat: b.lat, lng: b.lng, radiusMeters: b.radiusMeters });
+  const strip = (b: BranchOffice & { active?: boolean }): BranchOffice => ({ id: b.id, name: b.name, lat: b.lat, lng: b.lng, radiusMeters: b.radiusMeters, officeIps: b.officeIps });
   return { home: home ? strip(home) : null, allowed: [...(home ? [strip(home)] : []), ...extras.map(strip)] };
 }

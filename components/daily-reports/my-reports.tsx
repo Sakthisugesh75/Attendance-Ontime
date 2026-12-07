@@ -15,14 +15,25 @@ export function MyReports({ data, initialDate }: { data: MyReportsData; initialD
   const [date, setDate] = useState(data.dates.includes(initialDate) ? initialDate : data.today);
   const byDate = useMemo(() => new Map(data.reports.map((r) => [r.date, r])), [data.reports]);
   const report = byDate.get(date);
+  // Set by "Edit this report" in the history: that day opens straight in the form.
+  const [editDate, setEditDate] = useState<string | null>(null);
   const pick = (d: string) => {
     setDate(d);
+    setEditDate(d);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   // This week at a glance: sent out of the working days so far.
   const weekSent = data.dates.filter((d) => byDate.has(d)).length;
   const weekDue = data.dates.filter((d) => byDate.has(d) || !data.hints[d]?.label).length;
+  // Working days in a row with a report, newest first: days off don't break it, nor does today
+  // while it's still unsent.
+  let streak = 0;
+  for (const d of data.dates) {
+    if (byDate.has(d)) streak++;
+    else if (data.hints[d]?.label || d === data.today) continue;
+    else break;
+  }
 
   return (
     <div className="space-y-6">
@@ -35,10 +46,17 @@ export function MyReports({ data, initialDate }: { data: MyReportsData; initialD
             {weekSent}/{weekDue} sent
           </p>
         </div>
-        {data.dates.length > 0 && <DayStrip dates={data.dates} today={data.today} selected={date} onSelect={setDate} reports={byDate} hints={data.hints} />}
+        {data.dates.length > 0 && <DayStrip dates={data.dates} today={data.today} selected={date} onSelect={(d) => {
+              setDate(d);
+              setEditDate(null);
+            }} reports={byDate} hints={data.hints} />}
       </section>
 
-      <ReportComposer key={`${date}:${report?.id ?? "new"}:${report?.submittedAt}:${report?.edited}:${!!report?.reviewed}`} date={date} today={data.today} report={report} hint={data.hints[date] ?? null} form={data.form} />
+      <ReportComposer
+        key={`${date}:${report?.id ?? "new"}:${report?.submittedAt}:${report?.edited}:${!!report?.reviewed}:${editDate === date}`}
+        startEditing={editDate === date}
+        stats={{ streak, weekSent, weekDue }}
+        date={date} today={data.today} report={report} hint={data.hints[date] ?? null} form={data.form} />
 
       <History reports={data.reports} editable={new Set(data.dates)} onEdit={pick} />
     </div>

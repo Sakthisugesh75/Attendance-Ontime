@@ -96,9 +96,16 @@ clock, with the IST time in each comment. Replace `SECRET` with `CRON_SECRET` fr
 0 5 * * *   curl -fsS -m 120 -H "Authorization: Bearer SECRET" https://attendance.bharatreselling.com/api/cron/daily-summary   >/dev/null   # 10:30 AM IST
 0 13 * * *  curl -fsS -m 120 -H "Authorization: Bearer SECRET" https://attendance.bharatreselling.com/api/cron/report-reminder >/dev/null   # 6:30 PM IST
 29 18 * * * curl -fsS -m 120 -H "Authorization: Bearer SECRET" https://attendance.bharatreselling.com/api/cron/close-day       >/dev/null   # 11:59 PM IST
+30 0 * * *  curl -fsS -m 120 -H "Authorization: Bearer SECRET" https://attendance.bharatreselling.com/api/cron/tasks           >/dev/null   # 6:00 AM IST
 ```
 
-If the server clock is IST, use `0 9`, `30 10`, `30 18` and `59 23` instead.
+If the server clock is IST, use `0 9`, `30 10`, `30 18`, `59 23` and `0 6` instead.
+
+**Recurring tasks** (`/api/cron/tasks`): gives every recurring task due today (every day, a weekday
+each week or a day each month), tells the person and moves it on to its next day. Running it twice
+on the same day is safe: each recurring task is given once per day. If the job missed some days, it
+gives one task (not one per missed day). Recurring tasks whose person has left are paused and their
+creator is told.
 
 ## Updating later
 

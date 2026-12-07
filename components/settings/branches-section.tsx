@@ -1,25 +1,29 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { CircleAlert, Crosshair, ExternalLink, Loader2, MapPin, MapPinOff, Pencil, Plus, Power, Star, Trash2, Users } from "lucide-react";
+import { CircleAlert, Crosshair, ExternalLink, Loader2, MapPin, MapPinOff, Pencil, Plus, Power, Star, Trash2, Users, Wifi } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, useTransition } from "react";
-import { useForm, type FieldPath } from "react-hook-form";
+import { Controller, useForm, type FieldPath } from "react-hook-form";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
 import type { BranchRow } from "@/app/(dashboard)/settings/data";
-import { createBranch, deleteBranch, setBranchActive, setMainBranch, updateBranch, type BranchResult } from "@/lib/actions/branches";
+import { createBranch, decideOfficeNetwork, deleteBranch, setBranchActive, setMainBranch, updateBranch, type BranchResult } from "@/lib/actions/branches";
+import { ipInList, networkFor } from "@/lib/office-network";
+import { formatDate } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { branchSchema, type BranchInput } from "@/lib/validations/branches";
+import { STATES } from "@/lib/validations/payroll-statutory";
 import { ConfirmButton } from "./confirm-button";
 import { NumberField, SettingsCard, SettingsSection } from "./section";
 
 /** Settings → Branches: offices with their own location, holidays and (optionally) their own HR. */
-export function BranchesSection({ branches }: { branches: BranchRow[] }) {
+export function BranchesSection({ branches, myIp }: { branches: BranchRow[]; /** This request's public address, to add the office Wi-Fi in one tap */ myIp: string | null }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<BranchRow | null>(null);
@@ -104,37 +108,71 @@ export function BranchesSection({ branches }: { branches: BranchRow[] }) {
                   <a className="inline-flex items-center gap-1 underline-offset-4 hover:text-ink hover:underline" href={`https://www.google.com/maps?q=${b.lat},${b.lng}`} target="_blank" rel="noreferrer">
                     <MapPin aria-hidden className="size-3.5" /> Location set · {b.radiusMeters} m
                   </a>
-                ) : (
+                ) : b.officeIps ? null : (
                   <span className="inline-flex items-center gap-1 text-ink-2">
-                    <MapPinOff aria-hidden className="size-3.5 text-warning" /> No location: punches here aren&apos;t checked
+                    <MapPinOff aria-hidden className="size-3.5 text-warning" /> No location or office Wi-Fi: punches here aren&apos;t checked
                   </span>
                 )}
+                {b.officeIps && (
+                  <span className="inline-flex items-center gap-1">
+                    <Wifi aria-hidden className="size-3.5" /> Office Wi-Fi set
+                  </span>
+                )}
+                {b.state && <span>{STATES[b.state] ?? b.state}</span>}
                 {b.holidays > 0 && <span>{b.holidays} branch-only holiday{b.holidays === 1 ? "" : "s"}</span>}
                 {b.roles > 0 && <span>{b.roles} role{b.roles === 1 ? "" : "s"} limited to it</span>}
               </p>
+              {b.suggestions.map((s) => (
+                <div key={s.network} className="flex flex-wrap items-center gap-3 rounded-lg bg-glass px-4 py-3 ring-1 ring-line ring-inset" data-testid="network-suggestion">
+                  <Wifi aria-hidden className="size-4 shrink-0 text-ink-2" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-body font-medium text-ink">New office network seen</p>
+                    <p className="text-caption break-all text-ink-2 tabular-nums">
+                      {s.network} · {s.people} people punched inside the office by GPS from it · last {formatDate(s.lastSeen)}
+                    </p>
+                    <p className="text-caption text-ink-3">Add it if the office&apos;s internet address changed. Ignore it if it isn&apos;t your office Wi-Fi (for example mobile data).</p>
+                  </div>
+                  <div className="flex gap-2">
+                    <Button size="sm" variant="mint" disabled={pending} onClick={() => run(() => decideOfficeNetwork(b.id, s.network, "add"))}>
+                      Add
+                    </Button>
+                    <Button size="sm" variant="ghost" disabled={pending} onClick={() => run(() => decideOfficeNetwork(b.id, s.network, "ignore"))}>
+                      Ignore
+                    </Button>
+                  </div>
+                </div>
+              ))}
             </li>
           ))}
         </ul>
       </SettingsCard>
-      <BranchSheet open={open} onOpenChange={setOpen} branch={editing} />
+      <BranchSheet open={open} onOpenChange={setOpen} branch={editing} myIp={myIp} />
     </SettingsSection>
   );
 }
 
-function BranchSheet({ open, onOpenChange, branch }: { open: boolean; onOpenChange: (o: boolean) => void; branch: BranchRow | null }) {
+/** Select value for "no state of its own" (Radix Select can't use an empty value). */
+const DEFAULT_STATE = "default";
+
+function BranchSheet({ open, onOpenChange, branch, myIp }: { open: boolean; onOpenChange: (o: boolean) => void; branch: BranchRow | null; myIp: string | null }) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [locating, setLocating] = useState(false);
   const [formError, setFormError] = useState("");
   const initial = (): BranchInput =>
     branch
-      ? { name: branch.name, code: branch.code, address: branch.address, lat: branch.lat ?? undefined, lng: branch.lng ?? undefined, radiusMeters: branch.radiusMeters }
-      : { name: "", code: "", address: "", lat: undefined, lng: undefined, radiusMeters: 200 };
+      ? { name: branch.name, code: branch.code, address: branch.address, lat: branch.lat ?? undefined, lng: branch.lng ?? undefined, radiusMeters: branch.radiusMeters, state: branch.state ?? null, officeIps: branch.officeIps }
+      : { name: "", code: "", address: "", lat: undefined, lng: undefined, radiusMeters: 200, state: null, officeIps: "" };
   const form = useForm<BranchInput>({ resolver: zodResolver(branchSchema), defaultValues: initial() });
   const { register, formState, watch, setValue } = form;
   const errors = formState.errors;
   const lat = Number(watch("lat"));
   const lng = Number(watch("lng"));
+  const ips = watch("officeIps") ?? "";
+  // IPv4 as it is (the whole office shares it); IPv6 as its /64 (each computer has its own address).
+  const myNetwork = networkFor(myIp);
+  const ipListed = !!myIp && ipInList(myIp, ips);
+  const addMyIp = () => myNetwork && setValue("officeIps", ips.trim() ? `${ips.trim()}\n${myNetwork}` : myNetwork, { shouldDirty: true, shouldValidate: true });
   const hasLocation = Number.isFinite(lat) && Number.isFinite(lng) && watch("lat") !== undefined && watch("lng") !== undefined;
 
   useEffect(() => {
@@ -215,6 +253,35 @@ function BranchSheet({ open, onOpenChange, branch }: { open: boolean; onOpenChan
             {fieldError(errors.address?.message)}
           </div>
 
+          <div className="space-y-1.5">
+            <Label htmlFor="branch-state">State</Label>
+            <Controller
+              control={form.control}
+              name="state"
+              render={({ field }) => (
+                <Select value={typeof field.value === "string" && field.value ? field.value : DEFAULT_STATE} onValueChange={(v) => field.onChange(v === DEFAULT_STATE ? null : v)}>
+                  <SelectTrigger id="branch-state" className="w-full sm:w-72" aria-invalid={!!errors.state} aria-describedby="branch-state-hint">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={DEFAULT_STATE}>Use the company&apos;s default state</SelectItem>
+                    {Object.entries(STATES)
+                      .sort((a, b) => a[1].localeCompare(b[1]))
+                      .map(([code, name]) => (
+                        <SelectItem key={code} value={code}>
+                          {name}
+                        </SelectItem>
+                      ))}
+                  </SelectContent>
+                </Select>
+              )}
+            />
+            {fieldError(errors.state?.message)}
+            <p id="branch-state-hint" className="text-caption text-ink-3">
+              Payroll uses it for professional tax and the Labour Welfare Fund of the people here. The default state is set in Payroll → Setup.
+            </p>
+          </div>
+
           <fieldset className="space-y-4 rounded-lg border border-line p-4">
             <legend className="px-1 text-label text-ink">Office location</legend>
             <div className="grid gap-4 sm:grid-cols-2">
@@ -236,6 +303,36 @@ function BranchSheet({ open, onOpenChange, branch }: { open: boolean; onOpenChan
               )}
             </div>
             <p className="text-caption text-ink-3">Stand in the office when using your location; a phone&apos;s GPS is more accurate than a laptop&apos;s. Leave both empty for a site without a fixed office: punches there aren&apos;t location-checked.</p>
+          </fieldset>
+
+          <fieldset className="space-y-3 rounded-lg border border-line p-4">
+            <legend className="px-1 text-label text-ink">Office Wi-Fi</legend>
+            <div className="space-y-1.5">
+              <Label htmlFor="branch-ips">Office network addresses (optional)</Label>
+              <Textarea id="branch-ips" rows={3} className="tabular-nums" placeholder={"203.0.113.7\n2001:db8:1:2::/64"} aria-invalid={!!errors.officeIps} aria-describedby="branch-ips-hint" {...register("officeIps")} />
+              {fieldError(errors.officeIps?.message)}
+            </div>
+            {myNetwork ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="min-w-0 text-caption break-all text-ink-2 tabular-nums">
+                  {ipListed ? "You're on a listed network: " : "Your network right now: "}
+                  {myNetwork}
+                </span>
+                {!ipListed && (
+                  <Button type="button" variant="outline" size="sm" onClick={addMyIp}>
+                    <Wifi /> Add this network
+                  </Button>
+                )}
+              </div>
+            ) : (
+              <p className="text-caption text-ink-2">
+                {myIp ? "You're opening the app on this computer or inside its own network, so it can't see the office's internet address. " : ""}
+                Open the live site from a computer on the office Wi-Fi to add it here.
+              </p>
+            )}
+            <p id="branch-ips-hint" className="text-caption text-ink-3">
+              Anyone whose request comes from one of these counts as at this office, with no GPS needed, so desktops and laptops on the office Wi-Fi can punch. One per line: an IPv4 address (203.0.113.7), or an IPv6 network ending in ::/64, which covers every computer in the office. When the office&apos;s address changes, phones that punch inside the office by GPS bring the new one up here as a suggestion.
+            </p>
           </fieldset>
 
           {formError && (

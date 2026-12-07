@@ -39,6 +39,8 @@ export const employeeSchema = z
     punchBranchIds: z.array(z.number().int().positive()).max(200).default([]),
     /** Daily report: follow the sign-in role, or always / never for this person. */
     reportRequired: z.enum(["ROLE", "YES", "NO"]).default("ROLE"),
+    /** Office-only roles: full access away from the office up to and including this day ("" = none). */
+    remoteAllowedUntil: optionalYmd.default(""),
     shiftId: z.number().int().positive({ message: "Pick a shift" }),
     /** On edit: when a changed shift starts. Ignored on create (the joining date is used). */
     shiftEffectiveFrom: optionalYmd,

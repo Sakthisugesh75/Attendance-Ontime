@@ -63,6 +63,7 @@ export function LeaveTypesSection({ data }: { data: LeaveTypesData }) {
                       <p className="mt-0.5 text-caption text-ink-3 tabular-nums">
                         {days(t.yearlyQuota)} / year · {t.isPaid ? "Paid" : "Unpaid"}
                         {t.carryForward ? ` · carry ≤ ${days(t.maxCarryForward)}` : ""}
+                        {sandwichLabel(t) ? ` · counts ${sandwichLabel(t)!.toLowerCase()} between leave days` : ""}
                         {t.designationIds.length ? ` · ${availableTo(t, data.designations)}` : ""}
                         {!t.isActive && " · Inactive"}
                       </p>
@@ -78,6 +79,7 @@ export function LeaveTypesSection({ data }: { data: LeaveTypesData }) {
                     <TableHead className={cn(T.th, "text-right")}>Quota / year</TableHead>
                     <TableHead className={T.th}>Paid</TableHead>
                     <TableHead className={T.th}>Carry forward</TableHead>
+                    <TableHead className={T.th}>Days off inside</TableHead>
                     <TableHead className={T.th}>Available to</TableHead>
                     <TableHead className={T.th}>Status</TableHead>
                     <TableHead className={cn(T.th, "w-24")}>
@@ -97,6 +99,7 @@ export function LeaveTypesSection({ data }: { data: LeaveTypesData }) {
                       <TableCell className={cn(T.td, T.num)}>{t.yearlyQuota}</TableCell>
                       <TableCell className={T.td}>{t.isPaid ? "Paid" : "Unpaid"}</TableCell>
                       <TableCell className={T.td}>{t.carryForward ? <span className="tabular-nums">up to {days(t.maxCarryForward)}</span> : <span className="text-ink-3">No</span>}</TableCell>
+                      <TableCell className={T.td}>{sandwichLabel(t) ? `${sandwichLabel(t)} count` : <span className="text-ink-3">Not counted</span>}</TableCell>
                       <TableCell className={cn(T.td, "max-w-48")}>
                         {t.designationIds.length ? (
                           <span className="block truncate" title={availableTo(t, data.designations)}>
@@ -242,10 +245,27 @@ function Figure({ label, value, hint }: { label: string; value: number; hint?: s
   );
 }
 
+/** The sandwich rule in a few words ("Weekly offs", "Holidays", "Weekly offs and holidays"), or null when off. */
+function sandwichLabel(t: Pick<LeaveTypeRow, "sandwichWeeklyOffs" | "sandwichHolidays">): string | null {
+  if (t.sandwichWeeklyOffs && t.sandwichHolidays) return "Weekly offs and holidays";
+  return t.sandwichWeeklyOffs ? "Weekly offs" : t.sandwichHolidays ? "Holidays" : null;
+}
+
 function leaveDefaults(t: LeaveTypeRow | null): LeaveTypeInput {
   return t
-    ? { code: t.code, name: t.name, yearlyQuota: t.yearlyQuota, isPaid: t.isPaid, carryForward: t.carryForward, maxCarryForward: t.maxCarryForward, isActive: t.isActive, designationIds: t.designationIds }
-    : { code: "", name: "", yearlyQuota: 12, isPaid: true, carryForward: false, maxCarryForward: 0, isActive: true, designationIds: [] };
+    ? {
+        code: t.code,
+        name: t.name,
+        yearlyQuota: t.yearlyQuota,
+        isPaid: t.isPaid,
+        carryForward: t.carryForward,
+        maxCarryForward: t.maxCarryForward,
+        isActive: t.isActive,
+        sandwichWeeklyOffs: t.sandwichWeeklyOffs,
+        sandwichHolidays: t.sandwichHolidays,
+        designationIds: t.designationIds,
+      }
+    : { code: "", name: "", yearlyQuota: 12, isPaid: true, carryForward: false, maxCarryForward: 0, isActive: true, sandwichWeeklyOffs: false, sandwichHolidays: false, designationIds: [] };
 }
 
 function LeaveTypeSheet({ open, onOpenChange, type, designations }: { open: boolean; onOpenChange: (o: boolean) => void; type: LeaveTypeRow | null; designations: LeaveTypesData["designations"] }) {
@@ -279,7 +299,7 @@ function LeaveTypeSheet({ open, onOpenChange, type, designations }: { open: bool
     }),
   );
 
-  const toggle = (name: "isPaid" | "carryForward" | "isActive", label: string, hint: string) => (
+  const toggle = (name: "isPaid" | "carryForward" | "isActive" | "sandwichWeeklyOffs" | "sandwichHolidays", label: string, hint: string) => (
     <label className="flex items-start justify-between gap-4 rounded-md border border-line p-3.5">
       <span>
         <span className="block text-body font-medium">{label}</span>
@@ -322,6 +342,15 @@ function LeaveTypeSheet({ open, onOpenChange, type, designations }: { open: bool
               {...register("maxCarryForward", { valueAsNumber: true })}
             />
           )}
+          <fieldset className="space-y-2">
+            <legend className="text-body font-medium text-ink">Weekly offs and holidays inside a leave</legend>
+            <p className="text-caption text-ink-3">
+              Normally they aren&apos;t counted: leave from Friday to Monday takes 2 days. Switch these on to count the ones between two leave days as leave too (the
+              &ldquo;sandwich&rdquo; rule): Friday to Monday then takes 4. Days off at the start or end of a leave never count. Applies to new requests; earlier ones keep their count.
+            </p>
+            {toggle("sandwichWeeklyOffs", "Count weekly offs between leave days", "Saturday and Sunday inside a Friday to Monday leave become leave")}
+            {toggle("sandwichHolidays", "Count holidays between leave days", "A holiday inside the leave becomes leave instead of a holiday")}
+          </fieldset>
           <Controller
             control={control}
             name="designationIds"

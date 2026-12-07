@@ -2,6 +2,8 @@ import { Building2, CalendarRange, MapPinned, ClipboardList, Clock, DatabaseBack
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { SETTINGS_TABS, type SettingsTab } from "@/lib/validations/settings";
+import { ScrollIntoView } from "./scroll-into-view";
+import { TabPending } from "./tab-pending";
 
 const ICONS: Record<SettingsTab, LucideIcon> = {
   company: Building2,
@@ -34,11 +36,11 @@ const HINTS: Record<SettingsTab, string> = {
 };
 
 /** Sub-navigation: sticky column on desktop, horizontally scrolling tabs on phones. */
-export function SettingsNav({ active }: { active: SettingsTab }) {
+export function SettingsNav({ active, only }: { active: SettingsTab; only?: SettingsTab[] }) {
   return (
     <nav aria-label="Settings sections" className="-mx-4 min-w-0 sm:-mx-6 lg:sticky lg:top-20 lg:mx-0 lg:self-start">
       <ul className="flex gap-1.5 overflow-x-auto px-4 pb-1 [scrollbar-width:none] sm:px-6 lg:flex-col lg:gap-0.5 lg:overflow-visible lg:px-0 lg:pb-0 [&::-webkit-scrollbar]:hidden">
-        {SETTINGS_TABS.map(({ key, label }) => {
+        {SETTINGS_TABS.filter((t) => !only || only.includes(t.key)).map(({ key, label }) => {
           const Icon = ICONS[key];
           const current = key === active;
           return (
@@ -53,10 +55,12 @@ export function SettingsNav({ active }: { active: SettingsTab }) {
                 )}
               >
                 <Icon aria-hidden className={cn("size-[18px] shrink-0", current ? "text-brand-ink" : "text-ink-3")} />
-                <span className="min-w-0">
+                <span className="min-w-0 flex-1">
                   <span className="block">{label}</span>
                   <span className={cn("hidden text-caption lg:block", current ? "text-brand-ink" : "text-ink-3")}>{HINTS[key]}</span>
                 </span>
+                <TabPending />
+                {current && <ScrollIntoView />}
               </Link>
             </li>
           );

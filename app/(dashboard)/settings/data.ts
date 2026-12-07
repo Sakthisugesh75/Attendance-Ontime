@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { getSettings } from "@/lib/settings";
 import { dbToYmd, istDate } from "@/lib/time";
 import { describePattern, detectPolicy } from "@/lib/validations/settings";
+import { officeNetworkSuggestions } from "@/lib/office-sightings";
 
 /** View models for each settings tab; only the open tab's data is loaded. */
 
@@ -130,6 +131,8 @@ export async function leaveTypesData() {
       carryForward: t.carryForward,
       maxCarryForward: Number(t.maxCarryForward),
       isActive: t.isActive,
+      sandwichWeeklyOffs: t.sandwichWeeklyOffs,
+      sandwichHolidays: t.sandwichHolidays,
       requests: t._count.requests,
       /** Designations allowed to use it; empty = everyone */
       designationIds: t.designations.map((d) => d.designationId),
@@ -214,6 +217,7 @@ export async function branchesData() {
       employees: { where: { deletedAt: null, status: { not: "EXITED" } }, select: { id: true } },
     },
   });
+  const suggestions = await officeNetworkSuggestions(branches);
   return branches.map((b) => ({
     id: b.id,
     name: b.name,
@@ -222,6 +226,11 @@ export async function branchesData() {
     lat: b.lat,
     lng: b.lng,
     radiusMeters: b.radiusMeters,
+    /** Indian state code; null = the company's default state (payroll) */
+    state: b.state,
+    officeIps: b.officeIps,
+    /** Office networks seen on GPS-checked punches that aren't listed yet */
+    suggestions: suggestions.get(b.id) ?? [],
     isMain: b.isMain,
     active: b.active,
     people: b.employees.length,
@@ -230,3 +239,14 @@ export async function branchesData() {
   }));
 }
 export type BranchRow = Awaited<ReturnType<typeof branchesData>>[number];
+
+/** Settings → Mobile app → Phone browser: every role, whether its people may use the website on an Android phone, and how many have it. */
+export async function phoneWebData() {
+  const roles = await prisma.accessRole.findMany({
+    select: { id: true, name: true, systemKey: true, phoneWeb: true, _count: { select: { users: { where: { isActive: true } } } } },
+    orderBy: [{ systemKey: { sort: "asc", nulls: "last" } }, { name: "asc" }],
+  });
+  return roles.map((r) => ({ id: r.id, name: r.name, systemKey: r.systemKey, phoneWeb: r.phoneWeb, people: r._count.users }));
+}
+
+export type PhoneWebRole = Awaited<ReturnType<typeof phoneWebData>>[number];

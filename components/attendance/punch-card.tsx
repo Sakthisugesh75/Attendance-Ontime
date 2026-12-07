@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight, Camera, Check, ChevronsRight, CircleAlert, CircleCheck, Loader2, LogIn, LogOut, MapPin, Moon, NotebookPen, PartyPopper, RotateCcw, WifiOff } from "lucide-react";
+import { ArrowRight, Camera, Check, ChevronsRight, CircleAlert, CircleCheck, Loader2, LogIn, LogOut, MapPin, Moon, NotebookPen, PartyPopper, RotateCcw, Wifi, WifiOff } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
@@ -172,11 +172,14 @@ function DayStrip({
 export function PunchCard({
   today,
   geofenceEnabled,
+  onOfficeNetwork = false,
   selfieRequired,
   writesReports = true,
 }: {
   today: TodayInfo;
   geofenceEnabled: boolean;
+  /** On an office network (Wi-Fi): no GPS needed, so desktops and laptops can punch. */
+  onOfficeNetwork?: boolean;
   selfieRequired: boolean;
   /** Show the "Write today's report" nudge once the day is closed. */
   writesReports?: boolean;
@@ -216,9 +219,11 @@ export function PunchCard({
       setError(null);
       try {
         let location = null;
-        if (geofenceEnabled) {
+        let locationError: string | null = null;
+        if (geofenceEnabled && !onOfficeNetwork) {
           setStep("Checking your location…");
-          location = await getLocation();
+          // Not fatal: an approved WFH, or the office Wi-Fi, can still let the server accept it.
+          location = await getLocation().catch((e: Error) => ((locationError = e.message), null));
         }
         setStep(kind === "IN" ? "Punching in…" : "Punching out…");
         const res = await (kind === "IN" ? punchIn : punchOut)({ location, selfie });
@@ -232,7 +237,8 @@ export function PunchCard({
           hapticTap();
           router.refresh();
         } else {
-          setError(res.error);
+          // The server wanted a location we couldn't get: say why the device didn't give one.
+          setError(locationError && res.error.startsWith("Allow location access") ? `${locationError} Or connect to the office Wi-Fi.` : res.error);
         }
       } catch (err) {
         setError(err instanceof Error ? err.message : "Something went wrong. Please try again.");
@@ -508,7 +514,7 @@ export function PunchCard({
               Offline: will not record
             </ContextChip>
           )}
-          {geofenceEnabled && <ContextChip icon={MapPin}>Location checked</ContextChip>}
+          {geofenceEnabled && (onOfficeNetwork ? <ContextChip icon={Wifi}>On office Wi-Fi</ContextChip> : <ContextChip icon={MapPin}>Location checked</ContextChip>)}
           {selfieRequired && <ContextChip icon={Camera}>Selfie needed</ContextChip>}
         </ul>
       )}

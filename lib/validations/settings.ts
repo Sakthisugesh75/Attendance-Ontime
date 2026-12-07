@@ -348,6 +348,9 @@ export const leaveTypeSchema = z
     carryForward: z.boolean(),
     maxCarryForward: leaveDays("Max carry forward"),
     isActive: z.boolean(),
+    /** Sandwich rule: weekly offs / holidays between leave days count as leave */
+    sandwichWeeklyOffs: z.boolean().default(false),
+    sandwichHolidays: z.boolean().default(false),
     /** Designations allowed to use it; empty = everyone */
     designationIds: z.array(z.number().int().positive()).max(200).default([]),
   })

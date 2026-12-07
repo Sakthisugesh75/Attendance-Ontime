@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { computeFromContext, loadContext, recomputeDay, shiftFor } from "@/lib/attendance/service";
 import { writeAudit } from "@/lib/audit";
+import { notifyUsers } from "@/lib/notifications";
 import { prisma } from "@/lib/prisma";
 import { actionUser, canReachEmployee, Forbidden, hasPermission, scopeEmployeeIds } from "@/lib/session";
 import { STATUS_META } from "@/lib/status";
@@ -37,6 +38,31 @@ function snapshot(r: Pick<AttendanceRecord, "punchInAt" | "punchOutAt" | "status
 
 const sameEdit = (a: Snapshot | null, b: Snapshot) =>
   !!a && a.punchIn === b.punchIn && a.punchOut === b.punchOut && a.statusOverride === b.statusOverride && (a.remarks ?? null) === (b.remarks ?? null);
+
+/** "Present · in 09:30 AM · out 06:30 PM" for the employee's notice. */
+function describeDay(s: Snapshot): string {
+  const status = s.statusOverride ? STATUS_META[s.statusOverride].label : "worked out from the punches";
+  const times = [s.punchIn && `in ${formatHhmm(s.punchIn)}`, s.punchOut && `out ${formatHhmm(s.punchOut)}`].filter(Boolean).join(" · ");
+  return [`Status: ${status}`, times].filter(Boolean).join(" · ");
+}
+
+/** Tells people HR changed their attendance: what it is now, who did it and why. Never fails the edit. */
+async function tellEmployees(employeeIds: number[], date: string, by: string, after: Snapshot, reason: string | null | undefined, bellOnly: boolean) {
+  try {
+    const users = await prisma.employee.findMany({ where: { id: { in: employeeIds }, userId: { not: null } }, select: { userId: true } });
+    await notifyUsers(
+      users.map((u) => u.userId!),
+      {
+        title: `Your attendance for ${formatDate(date)} was updated`,
+        body: `${by} changed it. ${describeDay(after)}.${reason ? ` Reason: ${reason}` : ""} If something looks wrong, ask for a punch fix or talk to HR.`,
+        link: `/attendance?month=${date.slice(0, 7)}`,
+        bellOnly,
+      },
+    );
+  } catch (e) {
+    console.error("attendance change notice failed", e);
+  }
+}
 
 function revalidate() {
   revalidatePath("/muster");
@@ -226,6 +252,7 @@ export async function saveMusterDay(input: MusterEditInput): Promise<{ ok: true;
     if (!parsed.success) return fail(parsed.error.issues[0]!.message, String(parsed.error.issues[0]!.path[0] ?? ""));
     const v = parsed.data;
     if (!(await canReachEmployee(actor, v.employeeId))) throw new Forbidden("That employee is outside your team.");
+    if (!actor.isSuperAdmin && v.employeeId === actor.employeeId) throw new Forbidden("You can't change your own attendance. Ask HR or your manager, or send a punch fix request.");
 
     const emp = await prisma.employee.findFirst({ where: { id: v.employeeId, deletedAt: null }, select: { fullName: true, joiningDate: true, exitDate: true } });
     if (!emp) return fail("Employee not found.");
@@ -260,6 +287,7 @@ export async function saveMusterDay(input: MusterEditInput): Promise<{ ok: true;
     });
     await recomputeDay(v.employeeId, v.date);
     revalidate();
+    await tellEmployees([v.employeeId], v.date, actor.name, after, v.reason, false);
     return { ok: true, message: `Saved ${emp.fullName}, ${formatDate(v.date)}` };
   } catch (err) {
     if (err instanceof Forbidden) return fail(err.message);
@@ -281,6 +309,9 @@ export async function bulkMark(input: BulkMarkInput): Promise<{ ok: true; messag
     // "Everyone" means everyone in the actor's reach; hand-picked people must all be in it.
     const reach = await scopeEmployeeIds(actor);
     if (reach && v.scope === "SELECTED" && v.employeeIds.some((id) => !reach.includes(id))) throw new Forbidden("Some of the selected people are outside your team.");
+    // Your own attendance goes through a request like everyone else's (Super Admins excepted).
+    const self = !actor.isSuperAdmin && actor.employeeId ? actor.employeeId : null;
+    if (self && v.scope === "SELECTED" && v.employeeIds.includes(self)) throw new Forbidden("You can't change your own attendance. Ask HR or your manager, or send a punch fix request.");
     if (v.date > istDate()) return fail("Upcoming days can't be marked.", "date");
 
     const day = ymdToDb(v.date);
@@ -290,6 +321,7 @@ export async function bulkMark(input: BulkMarkInput): Promise<{ ok: true; messag
         joiningDate: { lte: day },
         OR: [{ exitDate: null }, { exitDate: { gte: day } }],
         ...(v.scope === "SELECTED" ? { id: { in: v.employeeIds } } : reach ? { id: { in: reach } } : {}),
+        ...(self ? { NOT: { id: self } } : {}),
       },
       select: { id: true, fullName: true },
       orderBy: { fullName: "asc" },
@@ -354,6 +386,8 @@ export async function bulkMark(input: BulkMarkInput): Promise<{ ok: true; messag
       );
       for (const p of plans) await recomputeDay(p.id, v.date);
       revalidate();
+      // Same change for everyone except kept punches; one bell notice each (no flood of emails).
+      for (const p of plans) await tellEmployees([p.id], v.date, actor.name, p.after, v.reason, true);
     }
 
     const what = v.action === "PRESENT_SHIFT" ? "present with shift times" : STATUS_META[v.action].label.toLowerCase();

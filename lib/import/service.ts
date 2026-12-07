@@ -10,6 +10,7 @@ import { nextEmployeeCode } from "@/lib/employees";
 import { bestMatches, MATCH_THRESHOLD } from "@/lib/excel/name-match";
 import { parseWorkbook, type ParsedWorkbook } from "@/lib/excel/parse-workbook";
 import { prisma } from "@/lib/prisma";
+import { xlsxTooBig } from "@/lib/upload-guards";
 import { addDays, dbToYmd, istAt, istDate, minutesToHhmm, ymdToDb } from "@/lib/time";
 import type { CommitImportInput } from "@/lib/validations/import";
 
@@ -27,6 +28,8 @@ export async function createPreview(file: File, actorId: number) {
   if (file.size > MAX_IMPORT_BYTES) throw new ImportError("The file is larger than 10 MB.");
 
   const buffer = Buffer.from(await file.arrayBuffer());
+  const tooBig = xlsxTooBig(buffer);
+  if (tooBig) throw new ImportError(tooBig);
   const wb = new ExcelJS.Workbook();
   try {
     await wb.xlsx.load(buffer as unknown as ArrayBuffer);

@@ -23,7 +23,7 @@ export default async function AuditLogPage({ searchParams }: { searchParams: Pro
         actions={
           <Button asChild variant="outline">
             <a href={`/api/audit-log/export${qs ? `?${qs}` : ""}`} download>
-              <Download /> Export CSV
+              <Download /> Export Excel
             </a>
           </Button>
         }

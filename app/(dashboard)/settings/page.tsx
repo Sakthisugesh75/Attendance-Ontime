@@ -2,8 +2,10 @@ import { PageHeader } from "@/components/layout/page-header";
 import { BackupSection } from "@/components/settings/backup-section";
 import { BranchesSection } from "@/components/settings/branches-section";
 import { MobileAppSection } from "@/components/settings/mobile-app-section";
+import { PhoneWebCard } from "@/components/settings/phone-web-card";
 import { ExportFormatSection } from "@/components/settings/export-format-section";
 import { ReportFormsSection } from "@/components/settings/report-forms-section";
+import { requestIp } from "@/lib/audit";
 import { listBackups } from "@/lib/backup";
 import { androidApp } from "@/lib/mobile-app";
 import { CompanySection } from "@/components/settings/company-section";
@@ -14,16 +16,17 @@ import { PunchingSection } from "@/components/settings/punching-section";
 import { SettingsNav } from "@/components/settings/settings-nav";
 import { ShiftsSection } from "@/components/settings/shifts-section";
 import { WorkingWeekSection } from "@/components/settings/working-week-section";
+import { can } from "@/lib/access/permissions";
 import { requirePermission } from "@/lib/session";
 import { SETTINGS_TABS, settingsTabSchema, type SettingsTab } from "@/lib/validations/settings";
-import { branchesData, companyData, exportFormatData, reportFormsData, leaveTypesData, organisationData, policiesData, punchingData, shiftsData, workingWeekData } from "./data";
+import { branchesData, companyData, phoneWebData, exportFormatData, reportFormsData, leaveTypesData, organisationData, policiesData, punchingData, shiftsData, workingWeekData } from "./data";
 
 export const metadata = { title: "Settings" };
 
-/** The stored Android app, including a file staff can't use, so Settings can say why. */
+/** The stored Android app, including a file staff can't use, so Settings can say why, and each role's phone browser rule. */
 async function mobileApp() {
-  const app = await androidApp({ includeBroken: true });
-  return { app, problem: app?.problem ?? null };
+  const [app, roles] = await Promise.all([androidApp({ includeBroken: true }), phoneWebData()]);
+  return { app, problem: app?.problem ?? null, roles };
 }
 
 async function Section({ tab, isSuperAdmin }: { tab: SettingsTab; isSuperAdmin: boolean }) {
@@ -32,8 +35,15 @@ async function Section({ tab, isSuperAdmin }: { tab: SettingsTab; isSuperAdmin: 
       return <ReportFormsSection data={await reportFormsData()} />;
     case "exports":
       return <ExportFormatSection data={await exportFormatData()} />;
-    case "mobile-app":
-      return <MobileAppSection {...await mobileApp()} />;
+    case "mobile-app": {
+      const { app, problem, roles } = await mobileApp();
+      return (
+        <div className="space-y-6 lg:space-y-8">
+          <PhoneWebCard roles={roles} isSuperAdmin={isSuperAdmin} />
+          <MobileAppSection app={app} problem={problem} />
+        </div>
+      );
+    }
     case "backup":
       return <BackupSection backups={isSuperAdmin ? await listBackups() : []} isSuperAdmin={isSuperAdmin} />;
     case "company":
@@ -47,7 +57,7 @@ async function Section({ tab, isSuperAdmin }: { tab: SettingsTab; isSuperAdmin: 
     case "policies":
       return <PoliciesSection {...await policiesData()} />;
     case "branches":
-      return <BranchesSection branches={await branchesData()} />;
+      return <BranchesSection branches={await branchesData()} myIp={await requestIp()} />;
     case "punching":
       return <PunchingSection values={await punchingData()} />;
     case "organisation": {
@@ -58,15 +68,17 @@ async function Section({ tab, isSuperAdmin }: { tab: SettingsTab; isSuperAdmin: 
 }
 
 export default async function SettingsPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
-  const user = await requirePermission("settings.manage");
-  const tab = settingsTabSchema.parse((await searchParams).tab);
+  const user = await requirePermission("settings.manage", "mobile.manage");
+  // "Phone app rules" alone (no company settings) opens only the Mobile app tab.
+  const full = can(user, "settings.manage");
+  const tab = full ? settingsTabSchema.parse((await searchParams).tab) : "mobile-app";
   const label = SETTINGS_TABS.find((t) => t.key === tab)!.label;
 
   return (
     <div className="space-y-6 lg:space-y-8">
       <PageHeader eyebrow={`Admin · ${label}`} title="Settings" description="Company details and the rules every attendance calculation follows. Changes are recorded in the audit log." />
       <div className="grid gap-6 lg:grid-cols-[13.5rem_minmax(0,1fr)] lg:gap-8">
-        <SettingsNav active={tab} />
+        <SettingsNav active={tab} only={full ? undefined : ["mobile-app"]} />
         <div key={tab} className="rise min-w-0">
           <Section tab={tab} isSuperAdmin={user.isSuperAdmin} />
         </div>

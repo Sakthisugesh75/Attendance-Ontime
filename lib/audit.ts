@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { headers } from "next/headers";
 import { prisma } from "@/lib/prisma";
+import { clientIp } from "@/lib/client-ip";
 
 type Db = Pick<Prisma.TransactionClient, "auditLog">;
 
@@ -19,7 +20,7 @@ export interface AuditEntry {
 export async function requestIp(): Promise<string | null> {
   try {
     const h = await headers();
-    return h.get("x-forwarded-for")?.split(",")[0]?.trim() ?? h.get("x-real-ip") ?? null;
+    return clientIp(h);
   } catch {
     return null;
   }

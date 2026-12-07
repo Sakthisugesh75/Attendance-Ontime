@@ -7,13 +7,16 @@ import {
   Inbox,
   Laptop,
   LayoutDashboard,
+  ListChecks,
   Megaphone,
   NotebookPen,
   Receipt,
+  ReceiptIndianRupee,
   ScrollText,
   Settings,
   ShieldCheck,
   Users,
+  Wallet,
   type LucideIcon,
 } from "lucide-react";
 import type { Permission } from "@/lib/access/permissions";
@@ -22,8 +25,8 @@ export interface NavItem {
   href: string;
   label: string;
   icon: LucideIcon;
-  /** Permission needed to see the page; none = everyone signed in. */
-  perm?: Permission;
+  /** Permission needed to see the page (any one of a list); none = everyone signed in. */
+  perm?: Permission | Permission[];
   /** Also (or only, without `perm`) shown to people with an employee record / who write daily reports. */
   needs?: "employee" | "reports";
   /** Words the command palette also matches */
@@ -38,6 +41,7 @@ export const NAV: { label: string; items: NavItem[] }[] = [
       { href: "/attendance", label: "My attendance", icon: CalendarDays, needs: "employee", keywords: "history calendar days" },
       { href: "/requests", label: "Requests", icon: Inbox, needs: "employee", perm: "requests.approve", keywords: "leave wfh permission on duty regularization approvals" },
       { href: "/daily-reports", label: "Daily reports", icon: NotebookPen, needs: "reports", perm: "dailyreports.review", keywords: "work update eod end of day tasks status report" },
+      { href: "/tasks", label: "Tasks", icon: ListChecks, needs: "employee", perm: "tasks.manage", keywords: "todo to do assign work board stage due recurring" },
     ],
   },
   {
@@ -54,6 +58,8 @@ export const NAV: { label: string; items: NavItem[] }[] = [
     items: [
       { href: "/expenses", label: "Expenses", icon: Receipt, needs: "employee", perm: "expenses.manage", keywords: "claim reimbursement bill travel food fuel approve pay" },
       { href: "/assets", label: "Assets", icon: Laptop, needs: "employee", perm: "assets.manage", keywords: "laptop phone sim id card inventory hand over return" },
+      { href: "/payroll", label: "Payroll", icon: Wallet, perm: "payroll.manage", keywords: "salary pay run lop pf esi pt bank register ctc" },
+      { href: "/payslips", label: "My payslips", icon: ReceiptIndianRupee, needs: "employee", keywords: "salary slip pay slip net pay" },
     ],
   },
   {
@@ -66,7 +72,7 @@ export const NAV: { label: string; items: NavItem[] }[] = [
   {
     label: "Admin",
     items: [
-      { href: "/settings", label: "Settings", icon: Settings, perm: "settings.manage", keywords: "company shifts weekly off leave types geofence" },
+      { href: "/settings", label: "Settings", icon: Settings, perm: ["settings.manage", "mobile.manage"], keywords: "company shifts weekly off leave types geofence" },
       { href: "/access", label: "Access & roles", icon: ShieldCheck, perm: "access.manage", keywords: "permissions roles users sign in activity online" },
       { href: "/audit-log", label: "Audit log", icon: ScrollText, perm: "audit.view", keywords: "history changes who" },
     ],

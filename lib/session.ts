@@ -1,12 +1,18 @@
 import "server-only";
 import type { Role } from "@prisma/client";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { cache } from "react";
+import type { OfficeState } from "@/lib/access/office";
+import { loadOfficeState } from "@/lib/access/office-gate";
 import { accessOf, branchLimitOf, can, canAny, type Permission, type Scope } from "@/lib/access/permissions";
 import { reachIds } from "@/lib/access/team";
 import { limitToBranches } from "@/lib/branch-rules";
 import { auth } from "@/lib/auth";
+import { bearerClaims } from "@/lib/mobile/devices";
+import { isAndroidPhoneBrowser } from "@/lib/phone-browser";
 import { prisma } from "@/lib/prisma";
+import { appRequest } from "@/lib/request-scope";
 
 export type SessionUser = {
   id: number;
@@ -22,6 +28,11 @@ export type SessionUser = {
   branchIds: number[] | null;
   /** Has an employee record and is expected to send daily reports (own setting, else the role's switch). */
   writesReports: boolean;
+  /**
+   * Office-only roles: where they stand. When "outside", permissions above are already cut to the
+   * plain employee's (none, own records only) for this request.
+   */
+  office: OfficeState;
 };
 
 /** Thrown by server actions when the caller may not do something. */
@@ -37,26 +48,78 @@ export class Forbidden extends Error {
  * not at the next sign-in. Returns null when there is no valid session.
  */
 const currentUser = cache(async (): Promise<(SessionUser & { mustChangePassword: boolean }) | null> => {
-  const session = await auth();
-  if (!session?.user) return null;
+  const who = await signedIn();
+  if (!who) return null;
   const row = await prisma.user.findUnique({
-    where: { id: Number(session.user.id) },
-    include: { accessRole: { include: { branches: { select: { branchId: true } } } }, employee: { select: { id: true, fullName: true, deletedAt: true, reportRequired: true } } },
+    where: { id: who.userId },
+    include: {
+      accessRole: { include: { branches: { select: { branchId: true } } } },
+      employee: { select: { id: true, fullName: true, deletedAt: true, reportRequired: true, remoteAllowedUntil: true } },
+    },
   });
-  if (!row || !row.isActive || row.sessionVersion !== (session.user.sessionVersion ?? 0)) return null;
-  const access = accessOf(row);
+  if (!row || !row.isActive || row.sessionVersion !== who.sessionVersion) return null;
+  // Roles that must use the app on an Android phone: a website session from a phone browser is not valid
+  // (the middleware sends those pages to /app; this also closes server actions and API routes).
+  if (who.via === "web" && row.accessRole && !row.accessRole.phoneWeb && isAndroidPhoneBrowser(await requestHeaders())) return null;
+  const employeeId = row.employee && !row.employee.deletedAt ? row.employee.id : null;
+  const full = accessOf(row);
+  const office = await loadOfficeState({
+    isSuperAdmin: full.isSuperAdmin,
+    officeOnly: !!row.accessRole?.officeOnly,
+    employeeId,
+    remoteAllowedUntil: row.employee?.remoteAllowedUntil ?? null,
+    officeOkUntil: row.officeOkUntil,
+    officeCheckedAt: row.officeCheckedAt,
+  });
+  // Outside the office: self-service only. Every page, action and route checks these, so this one
+  // place closes the HR parts of the app; the role name stays so people know what they'll get back.
+  const access = office.mode === "outside" ? { ...full, permissions: [] as Permission[], scope: "SELF" as Scope } : full;
   return {
     id: row.id,
     name: row.employee?.fullName || row.name || row.email || "User",
     email: row.email ?? "",
     role: row.role,
-    employeeId: row.employee && !row.employee.deletedAt ? row.employee.id : null,
+    employeeId,
     writesReports: !!row.employee && !row.employee.deletedAt && (row.employee.reportRequired ?? row.accessRole?.dailyReports ?? true),
     mustChangePassword: row.mustChangePassword,
     branchIds: branchLimitOf(row),
     ...access,
+    office,
   };
 });
+
+async function requestHeaders() {
+  try {
+    return await headers();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Who is calling: the website's session cookie, or the mobile app's `Authorization: Bearer` token
+ * (lib/mobile/devices.ts). Everything after this is the same for both, so the app follows every
+ * permission, scope, branch and office-only rule of the website.
+ */
+async function signedIn(): Promise<{ userId: number; sessionVersion: number; via: "web" | "app" } | null> {
+  let authorization: string | null = null;
+  try {
+    const h = await headers();
+    // The app's token counts only in the app's routes (withUser, the picture route): there its
+    // phone's signature is checked. A copied app token must not reach server actions or the
+    // website's other routes (backups, exports, payroll files).
+    authorization = h.get("next-action") || !appRequest.getStore() ? null : h.get("authorization");
+  } catch {
+    // Outside a request (scripts, build): only a session could apply
+  }
+  // A request carrying the app's token is the app's, whatever cookie the client also sends.
+  if (authorization?.startsWith("Bearer ")) {
+    const claims = await bearerClaims(authorization);
+    return claims ? { userId: claims.uid, sessionVersion: claims.sv, via: "app" } : null;
+  }
+  const session = await auth();
+  return session?.user ? { userId: Number(session.user.id), sessionVersion: session.user.sessionVersion ?? 0, via: "web" } : null;
+}
 
 /** For pages: the signed-in user, or a redirect to /login. */
 export async function requireUser(): Promise<SessionUser> {
@@ -85,6 +148,8 @@ export async function actionUser(...permissions: Permission[]): Promise<SessionU
 export async function routeUser(...permissions: Permission[]): Promise<{ user: SessionUser } | { status: 401 | 403 }> {
   const user = await currentUser();
   if (!user) return { status: 401 };
+  // Until the new password is set, nothing that needs a permission (exports, backups, payroll files).
+  if (user.mustChangePassword && permissions.length) return { status: 403 };
   if (permissions.length && !canAny(user, ...permissions)) return { status: 403 };
   return { user };
 }

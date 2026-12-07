@@ -24,8 +24,8 @@ const SCOPE_RANK = { SELF: 0, TEAM: 1, ALL: 2 } as const;
 
 const defaults = (role: RoleRow | null): RoleInput =>
   role
-    ? { name: role.name, description: role.description, scope: role.scope, permissions: [...role.permissions], dailyReports: role.dailyReports, branchIds: [...role.branchIds] }
-    : { name: "", description: "", scope: "TEAM", permissions: [], dailyReports: true, branchIds: [] };
+    ? { name: role.name, description: role.description, scope: role.scope, permissions: [...role.permissions], dailyReports: role.dailyReports, officeOnly: role.officeOnly, branchIds: [...role.branchIds] }
+    : { name: "", description: "", scope: "TEAM", permissions: [], dailyReports: true, officeOnly: false, branchIds: [] };
 
 export function RoleSheet({
   open,
@@ -245,6 +245,27 @@ export function RoleSheet({
               />
             </label>
           </fieldset>
+
+          {role?.systemKey !== "SUPER_ADMIN" && (
+            <fieldset disabled={readOnly}>
+              <legend className="mb-3 text-label font-semibold text-ink">Where they can work</legend>
+              <label htmlFor="role-office-only" className={cn("flex items-start justify-between gap-4 rounded-md border border-line p-3.5", readOnly ? "cursor-not-allowed" : "cursor-pointer")}>
+                <span className="min-w-0">
+                  <span className="block text-body font-medium">Office only</span>
+                  <span className="mt-0.5 block text-caption text-ink-3">
+                    On: this role&apos;s access works only at the person&apos;s branch office. Elsewhere they can still see their own attendance, ask for leave or WFH, fix a
+                    punch and write reports. Approved WFH or on duty frees the whole day, and HR can allow someone anywhere until a date on their employee record. Needs
+                    the location check on in Settings → Punching.
+                  </span>
+                </span>
+                <Controller
+                  control={control}
+                  name="officeOnly"
+                  render={({ field }) => <Switch id="role-office-only" checked={!!field.value} onCheckedChange={field.onChange} disabled={readOnly} />}
+                />
+              </label>
+            </fieldset>
+          )}
 
           <fieldset className="space-y-4">
             <div className="flex items-baseline justify-between gap-3">

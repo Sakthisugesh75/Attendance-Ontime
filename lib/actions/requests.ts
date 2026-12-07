@@ -11,12 +11,13 @@ import { recomputeRange } from "@/lib/attendance/service";
 import { writeAudit } from "@/lib/audit";
 import { approversFor, recipientsFor } from "@/lib/access/recipients";
 import { approverLevel, canDecideStep, isFirstStepApproval, nextStep, type ApprovalFlows, type NextStep } from "@/lib/approval-flow";
+import { publish } from "@/lib/live-signal";
 import { notifyUsers } from "@/lib/notifications";
 import { prisma } from "@/lib/prisma";
-import { requestDetail, requestFormOptions, requestSummary, validateNewRequest, type RequestDetail, type RequestFormOptions } from "@/lib/requests";
+import { lockedPayrollMonth, requestDetail, requestFormOptions, requestSummary, validateNewRequest, type RequestDetail, type RequestFormOptions } from "@/lib/requests";
 import { actionUser, canReachEmployee, Forbidden, hasPermission, type SessionUser } from "@/lib/session";
 import { getSetting } from "@/lib/settings";
-import { dbToYmd, istDate, ymdToDb } from "@/lib/time";
+import { dbToYmd, istDate, monthLabel, ymdToDb } from "@/lib/time";
 import {
   ATTACHMENT_MAX_BYTES,
   ATTACHMENT_TYPES,
@@ -31,6 +32,7 @@ import {
   sniffAttachment,
   type DecisionInput,
   type NormalizedRequest,
+  type SandwichRule,
 } from "@/lib/validations/requests";
 
 export type RequestResult = { ok: true; id: number; message: string; warning?: string } | { ok: false; error: string; field?: string };
@@ -39,7 +41,9 @@ export type DecisionResult = { ok: true; message: string; failed: { id: number; 
 const STORAGE = path.join(process.cwd(), "storage");
 const fail = (error: string, field?: string) => ({ ok: false as const, error, field });
 
-function revalidate() {
+/** Refreshes the pages and tells open screens (lib/live.ts) whose requests changed. */
+function revalidate(...employeeIds: number[]) {
+  publish("requests", { employeeIds });
   revalidatePath("/requests");
   revalidatePath("/dashboard");
   revalidatePath("/attendance");
@@ -47,7 +51,7 @@ function revalidate() {
 
 // ---- Shared: read and store a new request -----------------------------------
 
-type Submission = { v: NormalizedRequest; days: number | null; warning?: string; attachment: { bytes: Uint8Array; kind: "pdf" | "jpg" | "png" } | null };
+type Submission = { v: NormalizedRequest; days: number | null; warning?: string; sandwich?: SandwichRule; attachment: { bytes: Uint8Array; kind: "pdf" | "jpg" | "png" } | null };
 
 /**
  * Parses FormData (`payload` = JSON matching requestSchema, optional `attachment` for leave)
@@ -78,7 +82,7 @@ async function readSubmission(form: FormData, employeeId: number, who?: string):
     if (!kind || !ATTACHMENT_TYPES[file.type]) return fail("Attach a PDF, JPG or PNG file.", "attachment");
     attachment = { bytes, kind };
   }
-  return { ok: true, s: { v, days: check.days, warning: check.warning, attachment } };
+  return { ok: true, s: { v, days: check.days, warning: check.warning, sandwich: check.sandwich, attachment } };
 }
 
 async function storeAttachment(employeeId: number, a: NonNullable<Submission["attachment"]>): Promise<string> {
@@ -90,6 +94,17 @@ async function storeAttachment(employeeId: number, a: NonNullable<Submission["at
 
 const decideInclude = { leaveType: true, employee: { select: { userId: true, fullName: true } } } satisfies Prisma.AttendanceRequestInclude;
 type DecidableRequest = Prisma.AttendanceRequestGetPayload<{ include: typeof decideInclude }>;
+
+/**
+ * The rules again, inside the transaction and after holding the employee's row. Two requests sent
+ * at the same moment are then checked one after the other, so together they can't pass a limit
+ * (leave balance, permissions a month, clashing dates) that each passes alone.
+ */
+async function recheck(tx: Prisma.TransactionClient, employeeId: number, s: Submission, who?: string) {
+  await tx.$queryRaw`SELECT id FROM Employee WHERE id = ${employeeId} FOR UPDATE`;
+  const again = await validateNewRequest(employeeId, s.v, who);
+  if (!again.ok) throw new Forbidden(again.error);
+}
 
 /** Inserts a PENDING request (and its CREATE audit row) inside the caller's transaction. */
 async function insertRequest(
@@ -108,6 +123,9 @@ async function insertRequest(
       startTime: v.startTime,
       endTime: v.endTime,
       days: days === null ? null : new Prisma.Decimal(days),
+      // The leave type's sandwich rule as it is now: attendance follows the same count as the balance.
+      sandwichWeeklyOffs: p.s.sandwich?.weeklyOffs ?? false,
+      sandwichHolidays: p.s.sandwich?.holidays ?? false,
       reason: v.reason,
       attachmentPath: p.attachmentPath,
       enteredById: p.enteredById,
@@ -159,6 +177,7 @@ export async function createRequest(form: FormData): Promise<RequestResult> {
     const attachmentPath = s.attachment ? await storeAttachment(employeeId, s.attachment) : null;
     savedFile = attachmentPath;
     const { created, decided } = await prisma.$transaction(async (tx) => {
+      await recheck(tx, employeeId, s);
       const created = await insertRequest(tx, { actorId: actor.id, employeeId, s, attachmentPath, enteredById: null });
       // "No approval needed": approved on entry (the limits were already checked above).
       const decided = flow === "AUTO" ? await applyDecision(tx, actor, created, "APPROVE", "", { auto: true }) : null;
@@ -168,15 +187,15 @@ export async function createRequest(form: FormData): Promise<RequestResult> {
 
     if (decided) {
       await settle(decided, null);
-      revalidate();
+      revalidate(employeeId);
       return { ok: true, id: created.id, message: `${REQUEST_TYPE_META[s.v.type].label} approved (no approval needed)`, warning: s.warning };
     }
     await notifyApprovers(created, s, actor.id, nextStep(flow, "PENDING", false));
-    revalidate();
+    revalidate(employeeId);
     return { ok: true, id: created.id, message: "Request sent for approval", warning: s.warning };
   } catch (err) {
     if (savedFile) await unlink(path.join(STORAGE, savedFile)).catch(() => {});
-    if (err instanceof Forbidden) return fail(err.message);
+    if (err instanceof Forbidden || err instanceof DecisionError) return fail(err.message);
     console.error("createRequest failed", err);
     return fail("Could not send the request. Try again.");
   }
@@ -229,6 +248,7 @@ export async function createRequestForEmployee(form: FormData): Promise<RequestR
     const attachmentPath = s.attachment ? await storeAttachment(employee.id, s.attachment) : null;
     savedFile = attachmentPath;
     const { created, decided } = await prisma.$transaction(async (tx) => {
+      await recheck(tx, employee.id, s, employee.fullName);
       const created = await insertRequest(tx, { actorId: actor.id, employeeId: employee.id, s, attachmentPath, enteredById: actor.id });
       if (mode === "first") await applyFirstStep(tx, actor, created, "");
       const decided = mode === "final" ? await applyDecision(tx, actor, created, "APPROVE", "", { auto: flow === "AUTO" && !approve }) : null;
@@ -248,7 +268,7 @@ export async function createRequestForEmployee(form: FormData): Promise<RequestR
       if (employee.userId) await notifyUsers([employee.userId], notice).catch((e) => console.error("notify failed", e));
       await notifyApprovers(created, s, actor.id, mode === "first" ? "ADMIN" : step, actor.name);
     }
-    revalidate();
+    revalidate(created.employeeId);
     const message =
       mode === "final"
         ? `${label} recorded and approved for ${employee.fullName}`
@@ -304,7 +324,7 @@ export async function cancelRequest(id: number): Promise<RequestResult> {
       if (res.count !== 1) throw new Forbidden("This request was decided in the meantime. Refresh the page.");
       await writeAudit({ actorId: actor.id, action: "CANCEL", entity: "AttendanceRequest", entityId: id, before: { status: "PENDING" }, after: { status: "CANCELLED" } }, tx);
     });
-    revalidate();
+    revalidate(r.employeeId);
     // Approvers saw it arrive, so tell them it's gone (it moves to their Cancelled tab).
     const withdrawn = await prisma.attendanceRequest.findUnique({ where: { id }, include: { leaveType: true, employee: { select: { fullName: true } } } });
     if (withdrawn) {
@@ -347,7 +367,7 @@ export async function requestCancellation(id: number, reason: string): Promise<R
       body: `${requestSummary({ type: updated.type, fromDate: dbToYmd(updated.fromDate), toDate: dbToYmd(updated.toDate), days: updated.days === null ? null : Number(updated.days), leaveType: updated.leaveType })}\nReason: ${parsedReason.data}`,
       link: `/requests?view=approvals&id=${id}`,
     }).catch((e) => console.error("notify failed", e));
-    revalidate();
+    revalidate(r.employeeId);
     return { ok: true, id, message: "Cancellation sent to HR" };
   } catch (err) {
     if (err instanceof Forbidden) return fail(err.message);
@@ -434,6 +454,12 @@ async function applyDecision(
   });
   if (res.count !== 1) throw new DecisionError("Someone else decided this request in the meantime.");
 
+  // A closed payroll month is final: approving (or cancelling) would change paid days after the fact.
+  if (decision === "APPROVE") {
+    const locked = await lockedPayrollMonth(tx, r.employeeId, from, to);
+    if (locked) throw new DecisionError(`Payroll for ${monthLabel(locked)} is already locked, so these days can't change now. Unlock that month first.`);
+  }
+
   if (r.type === "LEAVE" && r.leaveTypeId && days > 0) {
     if (!cancelling && decision === "APPROVE") {
       // Stored balance, or the planned one (custom quota + carry forward) if this year has none yet.
@@ -446,6 +472,11 @@ async function applyDecision(
         create: { employeeId: r.employeeId, leaveTypeId: r.leaveTypeId, year, allotted: bal.allotted, carriedForward: bal.carriedForward, used: days },
         update: { used: { increment: days } },
       });
+      // Read back with a lock: two approvals at the same moment can each fit alone but not together.
+      if (r.leaveType!.isPaid) {
+        const [row] = await tx.$queryRaw<{ used: unknown; allotted: unknown; carriedForward: unknown }[]>`SELECT used, allotted, carriedForward FROM LeaveBalance WHERE employeeId = ${r.employeeId} AND leaveTypeId = ${r.leaveTypeId} AND year = ${year} FOR UPDATE`;
+        if (row && Number(row.used) > Number(row.allotted) + Number(row.carriedForward) + 1e-9) throw new DecisionError(`Not enough ${r.leaveType!.name} left.`);
+      }
     } else if (cancelling && decision === "APPROVE") {
       await tx.leaveBalance.updateMany({
         where: { employeeId: r.employeeId, leaveTypeId: r.leaveTypeId, year },
@@ -545,7 +576,7 @@ export async function decideRequests(input: DecisionInput): Promise<DecisionResu
         console.error("notify failed", e),
       );
     }
-    revalidate();
+    revalidate(...done.map((d) => d.employeeId), ...forwarded.map((f) => f.employeeId));
 
     const count = done.length + forwarded.length;
     if (!count) return { ok: false, error: failed[0]?.error ?? "Nothing was decided." };

@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowUpRight, AtSign, Building2, CalendarClock, KeyRound, Mail, Phone, ShieldCheck } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, AtSign, Building2, CalendarClock, KeyRound, Mail, Phone, ShieldCheck, Smartphone } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Presence, SignInStatusBadge } from "@/components/access/presence";
@@ -8,12 +8,14 @@ import { EmployeeAvatar } from "@/components/employees/employee-avatar";
 import { Panel } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { getAccessUser, roleOptions, userTimeline } from "@/lib/access/queries";
-import { requirePermission } from "@/lib/session";
+import { canReachEmployee, hasPermission, requirePermission, scopeEmployeeIds } from "@/lib/session";
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
   const id = Number((await params).id);
+  const me = await requirePermission("access.manage");
   const u = Number.isInteger(id) && id > 0 ? await getAccessUser(id) : null;
-  return { title: u ? `${u.name} · Access` : "Access" };
+  const inReach = u && (u.employeeId ? await canReachEmployee(me, u.employeeId) : (await scopeEmployeeIds(me)) === null);
+  return { title: u && inReach ? `${u.name} · Access` : "Access" };
 }
 
 export default async function AccessUserPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ page?: string }> }) {
@@ -22,8 +24,12 @@ export default async function AccessUserPage({ params, searchParams }: { params:
   if (!Number.isInteger(id) || id <= 0) notFound();
   const page = Math.max(1, Math.min(10_000, Number((await searchParams).page) || 1));
 
-  const [user, roles, timeline] = await Promise.all([getAccessUser(id), roleOptions(), userTimeline(id, page)]);
+  const user = await getAccessUser(id);
   if (!user) notFound();
+  // Outside the viewer's team or branches: as if it didn't exist (accounts without an employee record only for those who reach everyone).
+  const inReach = user.employeeId ? await canReachEmployee(me, user.employeeId) : (await scopeEmployeeIds(me)) === null;
+  if (!inReach) notFound();
+  const [roles, timeline] = await Promise.all([roleOptions(), userTimeline(id, page, hasPermission(me, "audit.view"))]);
 
   const details = [
     { icon: AtSign, label: "Username", value: user.username ? `@${user.username}` : null, mono: true },
@@ -31,6 +37,8 @@ export default async function AccessUserPage({ params, searchParams }: { params:
     { icon: Phone, label: "Mobile", value: user.phone ? `${user.phone.slice(0, 5)} ${user.phone.slice(5)}` : null, mono: true },
     { icon: Building2, label: "Employee", value: user.code ? `${user.code}${user.department ? ` · ${user.department}` : ""}` : "No employee record", href: user.employeeId ? `/employees/${user.employeeId}` : undefined },
     { icon: CalendarClock, label: "Last sign-in", value: user.lastLogin ? `${user.lastLogin} (${user.lastLoginAgo})` : "Never", mono: true },
+    { icon: Smartphone, label: "Mobile app", value: user.phones.length ? user.phones.join(", ") : "Not signed in on a phone" },
+    ...(user.phoneChecks.length ? [{ icon: ShieldCheck, label: "Phone check", value: user.phoneChecks.join(" · ") }] : []),
     { icon: KeyRound, label: "Password", value: user.mustChangePassword ? "Must choose a new one at next sign-in" : "Set by them" },
   ];
 

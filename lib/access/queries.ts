@@ -31,6 +31,9 @@ export interface RoleRow {
   permissions: Permission[];
   systemKey: SystemKey | null;
   dailyReports: boolean;
+  officeOnly: boolean;
+  /** False = on an Android phone, people with this role must use the app (Settings → Mobile app). */
+  phoneWeb: boolean;
   /** Branches the role is limited to; empty = every branch */
   branchIds: number[];
   userCount: number;
@@ -49,6 +52,8 @@ export async function listRoles(): Promise<RoleRow[]> {
       permissions: r.systemKey === "SUPER_ADMIN" ? PERMISSION_KEYS : cleanPermissions(r.permissions),
       systemKey: (r.systemKey as SystemKey | null) ?? null,
       dailyReports: r.dailyReports,
+      officeOnly: r.systemKey === "SUPER_ADMIN" ? false : r.officeOnly,
+      phoneWeb: r.phoneWeb,
       branchIds: r.systemKey === "SUPER_ADMIN" ? [] : r.branches.map((b) => b.branchId),
       userCount: r._count.users,
       updatedAt: istStamp(r.updatedAt),
@@ -61,6 +66,7 @@ export async function listRoles(): Promise<RoleRow[]> {
 const userInclude = {
   accessRole: { select: { id: true, name: true, systemKey: true } },
   employee: { select: { id: true, code: true, fullName: true, photoPath: true, deletedAt: true, department: { select: { name: true } }, designation: { select: { name: true } } } },
+  mobileDevices: { where: { revokedAt: null }, select: { name: true, publicKey: true, keyVerified: true, keyNote: true }, orderBy: { lastSeenAt: "desc" } },
 } satisfies Prisma.UserInclude;
 
 type UserWithRole = Prisma.UserGetPayload<{ include: typeof userInclude }>;
@@ -82,6 +88,10 @@ export interface AccessUserRow {
   isActive: boolean;
   status: SignInStatus;
   lockedUntil: string | null;
+  /** Phones signed in to the mobile app ("Pixel 7 · Android 15") */
+  phones: string[];
+  /** What the hardware check found for each phone, in the same order (lib/mobile/attestation.ts) */
+  phoneChecks: string[];
   mustChangePassword: boolean;
   lastLogin: string | null;
   lastLoginAgo: string | null;
@@ -115,6 +125,8 @@ function toRow(u: UserWithRole, now: Date, systemIds: Map<string, number>): Acce
     isActive: u.isActive,
     status: signInStatus(u, now),
     lockedUntil: u.lockedUntil && u.lockedUntil > now ? istStamp(u.lockedUntil) : null,
+    phones: u.mobileDevices.map((d) => d.name),
+    phoneChecks: u.mobileDevices.map((d) => (!d.publicKey ? `${d.name}: signed out (can sign in again on this phone)` : `${d.name}: ${d.keyVerified ? "verified" : "not verified"}. ${d.keyNote ?? ""}`.trim())),
     mustChangePassword: u.mustChangePassword,
     lastLogin: u.lastLoginAt ? istStamp(u.lastLoginAt) : null,
     lastLoginAgo: timeAgo(u.lastLoginAt, now),
@@ -133,10 +145,12 @@ async function systemRoleIds(): Promise<Map<string, number>> {
  * Every sign-in account, filtered in memory (an office has tens of accounts, and status
  * depends on the clock). Counts are per status before the status filter is applied.
  */
-export async function listAccessUsers(p: AccessParams) {
+export async function listAccessUsers(p: AccessParams, reach: number[] | null = null) {
   const now = new Date();
   const [users, systemIds] = await Promise.all([prisma.user.findMany({ include: userInclude, orderBy: { id: "asc" } }), systemRoleIds()]);
   let rows = users.map((u) => toRow(u, now, systemIds));
+  // Team / branch reach: only their people's accounts (accounts without an employee record are for people who reach everyone).
+  if (reach) rows = rows.filter((r) => r.employeeId !== null && reach.includes(r.employeeId));
 
   if (p.q) {
     const q = p.q.toLowerCase();
@@ -193,38 +207,40 @@ const actorSelect = { select: { id: true, name: true, username: true, email: tru
 type JsonObj = Record<string, unknown>;
 const obj = (v: Prisma.JsonValue | null): JsonObj => (v && typeof v === "object" && !Array.isArray(v) ? (v as JsonObj) : {});
 
-export async function activityOverview() {
+/** `userIds`: the accounts the viewer reaches (null = everyone). */
+export async function activityOverview(userIds: number[] | null = null) {
   const now = new Date();
+  const mine = userIds ? { actorId: { in: userIds } } : {};
   const today = istDate(now);
   const weekAgo = istMidnight(addDays(today, -6));
 
   const [online, signIns, failed, changes] = await Promise.all([
     prisma.user.findMany({
-      where: { isActive: true, lastSeenAt: { gte: new Date(now.getTime() - ONLINE_WINDOW_MS) } },
+      where: { isActive: true, lastSeenAt: { gte: new Date(now.getTime() - ONLINE_WINDOW_MS) }, ...(userIds ? { id: { in: userIds } } : {}) },
       include: { accessRole: { select: { name: true } }, employee: { select: { fullName: true, photoPath: true } } },
       orderBy: { lastSeenAt: "desc" },
     }),
     prisma.auditLog.findMany({
-      where: { action: "LOGIN", createdAt: { gte: istMidnight(today) } },
+      where: { action: "LOGIN", createdAt: { gte: istMidnight(today) }, ...mine },
       orderBy: { createdAt: "desc" },
       take: 200,
       include: { actor: actorSelect },
     }),
     prisma.auditLog.findMany({
-      where: { action: { in: ["LOGIN_FAILED", "LOCKED"] }, createdAt: { gte: weekAgo } },
+      where: { action: { in: ["LOGIN_FAILED", "LOCKED"] }, createdAt: { gte: weekAgo }, ...mine },
       orderBy: { createdAt: "desc" },
       take: 100,
       include: { actor: actorSelect },
     }),
     prisma.auditLog.findMany({
-      where: { action: { notIn: [...SIGN_IN_ACTIONS] } },
+      where: { action: { notIn: [...SIGN_IN_ACTIONS] }, ...mine },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: 20,
       include: { actor: actorSelect },
     }),
   ]);
 
-  const failedTotal = await prisma.auditLog.count({ where: { action: { in: ["LOGIN_FAILED", "LOCKED"] }, createdAt: { gte: weekAgo } } });
+  const failedTotal = await prisma.auditLog.count({ where: { action: { in: ["LOGIN_FAILED", "LOCKED"] }, createdAt: { gte: weekAgo }, ...mine } });
 
   return {
     online: online.map((u) => ({
@@ -296,8 +312,12 @@ export interface TimelineEntry {
   diff: DiffRow[];
 }
 
-/** Everything a user did plus everything done to their account, newest first, grouped by IST day. */
-export async function userTimeline(userId: number, requestedPage: number) {
+/**
+ * Everything a user did plus everything done to their account, newest first, grouped by IST day.
+ * Without `allDetails` (audit.view) the before/after values are shown only for changes to the
+ * account and roles, so salary or other records this person changed don't show through here.
+ */
+export async function userTimeline(userId: number, requestedPage: number, allDetails = true) {
   const where: Prisma.AuditLogWhereInput = { OR: [{ actorId: userId }, { entity: "User", entityId: String(userId) }] };
   const total = await prisma.auditLog.count({ where });
   const pageCount = Math.max(1, Math.ceil(total / TIMELINE_PAGE_SIZE));
@@ -334,7 +354,7 @@ export async function userTimeline(userId: number, requestedPage: number) {
       onSelf: l.entity === "User" && l.entityId === String(userId),
       reason: l.reason,
       ip: l.ip,
-      diff: diffAudit(l.before, l.after),
+      diff: allDetails || l.entity === "User" || l.entity === "AccessRole" ? diffAudit(l.before, l.after) : [],
     });
   }
   return { days, total, page, pageCount };

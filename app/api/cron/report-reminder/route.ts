@@ -5,7 +5,7 @@ import { notifyUsers } from "@/lib/notifications";
 import { istDate } from "@/lib/time";
 
 /**
- * Evening nudge (schedule for about 6:30 PM IST): everyone who punched in today but hasn't
+ * Evening nudge (schedule for about 6:30 PM IST): everyone who worked today (punched in, or WFH / on duty) but hasn't
  * sent their daily report gets one bell notification + email. People on leave, off or not
  * punched in are left alone.
  */

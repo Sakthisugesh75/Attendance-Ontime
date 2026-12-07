@@ -16,6 +16,8 @@ export const roleSchema = z.object({
   permissions: z.array(z.enum(PERMISSION_KEYS as [Permission, ...Permission[]])).max(PERMISSION_KEYS.length),
   /** People with this role send daily reports (each employee can override it). */
   dailyReports: z.boolean(),
+  /** Full access only at their branch office (or on WFH / on duty / with an HR exception). */
+  officeOnly: z.boolean().default(false),
   /** Branches this role is limited to; empty = every branch */
   branchIds: z.array(z.number().int().positive()).max(200).default([]),
 });
@@ -137,6 +139,31 @@ export function grantError(actor: GuardActor, permissions: readonly Permission[]
   return null;
 }
 
+/** The role an existing account holds, as far as rank checks need it (branchIds empty = every branch). */
+export interface AccountRank {
+  isSuperAdmin: boolean;
+  permissions: readonly Permission[];
+  scope: Scope;
+  branchIds: number[];
+}
+
+/**
+ * Changing someone else's sign-in (role, email, password, on/off) needs at least their access:
+ * every permission they have, as wide a reach, and their branches. Otherwise a Team Lead or a
+ * branch HR with access.manage could take over a wider account. Super Admins pass.
+ */
+export function accountRankError(actor: GuardActor & { branchIds: number[] | null }, target: AccountRank): string | null {
+  if (actor.isSuperAdmin) return null;
+  if (target.isSuperAdmin) return "Only a Super Admin can change a Super Admin's account.";
+  if (target.permissions.some((p) => !actor.permissions.includes(p)) || SCOPE_RANK[target.scope] > SCOPE_RANK[actor.scope]) {
+    return "This person has access you don't have. Ask someone with wider access.";
+  }
+  if (actor.branchIds && target.scope !== "SELF" && (!target.branchIds.length || target.branchIds.some((id) => !actor.branchIds!.includes(id)))) {
+    return "This person's role reaches branches outside yours. Ask someone with wider access.";
+  }
+  return null;
+}
+
 /** Built-in roles: Super Admin is read-only; HR and Employee keep their names. */
 export function roleEditError(role: { systemKey: string | null; name: string }, input: { name: string }): string | null {
   if (role.systemKey === "SUPER_ADMIN") return "The Super Admin role always has every permission and can't be changed.";
@@ -158,7 +185,7 @@ export function roleDeleteError(
   return null;
 }
 
-export type UserOp = "role" | "disable" | "enable" | "unlock" | "reset" | "signout";
+export type UserOp = "role" | "disable" | "enable" | "unlock" | "reset" | "signout" | "phone";
 
 export interface GuardTarget {
   id: number;
@@ -208,6 +235,7 @@ export const ACTIVITY_LABEL: Record<string, string> = {
   USER_UNLOCK: "Account unlocked",
   PASSWORD_RESET_BY_ADMIN: "Password reset by an admin",
   SIGN_OUT_EVERYWHERE: "Signed out everywhere",
+  MOBILE_PHONE_RESET: "Phone reset by an admin",
 };
 
 export const SIGN_IN_ACTIONS = ["LOGIN", "LOGOUT", "LOGIN_FAILED", "LOCKED"] as const;

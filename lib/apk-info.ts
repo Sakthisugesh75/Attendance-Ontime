@@ -1,3 +1,4 @@
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { inflateRawSync } from "node:zlib";
 
 /**
@@ -19,31 +20,43 @@ export class ApkReadError extends Error {}
 
 // ---- Zip ----------------------------------------------------------------------------------
 
+/**
+ * Where the zip's bytes come from: a buffer (uploads, tests) or a file read piece by piece. The app
+ * file is 40–110 MB; the website only needs its small index and two entries, so it never loads it
+ * whole (loading it in the dev server ran it out of memory).
+ */
+type ZipSource = { size: number; read(pos: number, len: number): Buffer };
+
+const bufferSource = (b: Buffer): ZipSource => ({ size: b.length, read: (pos, len) => b.subarray(pos, pos + len) });
+
 /** The uncompressed bytes of one file inside the zip, or null if it isn't there. */
-function zipEntry(zip: Buffer, wanted: string): Buffer | null {
-  // End of central directory: last 22+ bytes, signature 0x06054b50.
+function zipEntry(src: ZipSource, wanted: string): Buffer | null {
+  // End of central directory: in the last 22 + 64 KB bytes, signature 0x06054b50.
+  const tailStart = Math.max(0, src.size - 22 - 0xffff);
+  const tail = src.read(tailStart, src.size - tailStart);
   let eocd = -1;
-  for (let i = zip.length - 22; i >= Math.max(0, zip.length - 22 - 0xffff); i--) {
-    if (zip.readUInt32LE(i) === 0x06054b50) {
+  for (let i = tail.length - 22; i >= 0; i--) {
+    if (tail.readUInt32LE(i) === 0x06054b50) {
       eocd = i;
       break;
     }
   }
   if (eocd < 0) throw new ApkReadError("That isn't a valid Android app file (.apk).");
-  const count = zip.readUInt16LE(eocd + 10);
-  let p = zip.readUInt32LE(eocd + 16);
-  for (let n = 0; n < count; n++) {
-    if (zip.readUInt32LE(p) !== 0x02014b50) break;
-    const method = zip.readUInt16LE(p + 10);
-    const compSize = zip.readUInt32LE(p + 20);
-    const nameLen = zip.readUInt16LE(p + 28);
-    const extraLen = zip.readUInt16LE(p + 30);
-    const commentLen = zip.readUInt16LE(p + 32);
-    const local = zip.readUInt32LE(p + 42);
-    const name = zip.toString("utf8", p + 46, p + 46 + nameLen);
+  const count = tail.readUInt16LE(eocd + 10);
+  const dir = src.read(tail.readUInt32LE(eocd + 16), tail.readUInt32LE(eocd + 12));
+  let p = 0;
+  for (let n = 0; n < count && p + 46 <= dir.length; n++) {
+    if (dir.readUInt32LE(p) !== 0x02014b50) break;
+    const method = dir.readUInt16LE(p + 10);
+    const compSize = dir.readUInt32LE(p + 20);
+    const nameLen = dir.readUInt16LE(p + 28);
+    const extraLen = dir.readUInt16LE(p + 30);
+    const commentLen = dir.readUInt16LE(p + 32);
+    const local = dir.readUInt32LE(p + 42);
+    const name = dir.toString("utf8", p + 46, p + 46 + nameLen);
     if (name === wanted) {
-      const start = local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28);
-      const data = zip.subarray(start, start + compSize);
+      const header = src.read(local, 30);
+      const data = src.read(local + 30 + header.readUInt16LE(26) + header.readUInt16LE(28), compSize);
       if (method === 0) return Buffer.from(data);
       if (method === 8) return inflateRawSync(data);
       throw new ApkReadError("The app file uses an unknown compression.");
@@ -142,7 +155,34 @@ function parseManifest(xml: Buffer) {
 const findAttr = (attrs: Attr[], resId: number, name: string) => attrs.find((a) => a.resId === resId || a.name === name);
 
 export function readApk(apk: Buffer): ApkInfo {
-  if (!(apk.length > 4 && apk.readUInt32LE(0) === 0x04034b50)) throw new ApkReadError("That isn't an Android app file (.apk).");
+  return readApkFrom(bufferSource(apk));
+}
+
+/** Reads an app file on disk without loading it whole. */
+export function readApkFile(file: string): ApkInfo {
+  const fd = openSync(file, "r");
+  try {
+    const size = fstatSync(fd).size;
+    return readApkFrom({
+      size,
+      read: (pos, len) => {
+        const out = Buffer.alloc(Math.max(0, Math.min(len, size - pos)));
+        let done = 0;
+        while (done < out.length) {
+          const n = readSync(fd, out, done, out.length - done, pos + done);
+          if (!n) break;
+          done += n;
+        }
+        return out.subarray(0, done);
+      },
+    });
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function readApkFrom(apk: ZipSource): ApkInfo {
+  if (!(apk.size > 4 && apk.read(0, 4).readUInt32LE(0) === 0x04034b50)) throw new ApkReadError("That isn't an Android app file (.apk).");
   const manifestXml = zipEntry(apk, "AndroidManifest.xml");
   if (!manifestXml) throw new ApkReadError("That isn't an Android app file (no AndroidManifest.xml).");
 
@@ -160,14 +200,16 @@ export function readApk(apk: Buffer): ApkInfo {
   const versionName = name ? (name.raw ?? (name.type === TYPE_STRING ? (strings[name.data] ?? "") : String(name.data))) : "";
   if (!Number.isInteger(versionCode) || versionCode <= 0) throw new ApkReadError("Couldn't read the app's version number.");
 
+  // The native app (native-app/) keeps its site address in assets/app.config (extra.apiUrl);
+  // the older Capacitor app in assets/capacitor.config.json (server.url).
   let serverUrl: string | null = null;
-  const config = zipEntry(apk, "assets/capacitor.config.json");
-  if (config) {
-    try {
-      serverUrl = (JSON.parse(config.toString("utf8")) as { server?: { url?: string } }).server?.url ?? null;
-    } catch {
-      serverUrl = null;
-    }
+  const expo = zipEntry(apk, "assets/app.config");
+  const capacitor = zipEntry(apk, "assets/capacitor.config.json");
+  try {
+    if (expo) serverUrl = (JSON.parse(expo.toString("utf8")) as { extra?: { apiUrl?: string } }).extra?.apiUrl ?? null;
+    else if (capacitor) serverUrl = (JSON.parse(capacitor.toString("utf8")) as { server?: { url?: string } }).server?.url ?? null;
+  } catch {
+    serverUrl = null;
   }
 
   return {
@@ -181,22 +223,26 @@ export function readApk(apk: Buffer): ApkInfo {
 
 // ---- Checks --------------------------------------------------------------------------------
 
-/** Must match appId in mobile/capacitor.config.ts (and applicationId in android/app/build.gradle). */
+/** Must match android.package in native-app/app.config.ts. */
 export const APP_ID = "com.attendancedesk.app";
 
-/** Why this app file can't go to staff, or null if it can. */
-export function apkProblem(apk: { appId: string; debuggable: boolean; serverUrl: string | null }): string | null {
+/**
+ * Why this app file can't go to staff, or null if it can. allowLocal: the site itself runs on this
+ * computer, so a local preview build (talks to localhost over USB) is fine for testing.
+ */
+export function apkProblem(apk: { appId: string; debuggable: boolean; serverUrl: string | null }, { allowLocal = false }: { allowLocal?: boolean } = {}): string | null {
   if (apk.appId && apk.appId !== APP_ID) return `This is a different app (${apk.appId}), not the Attendance app.`;
-  if (apk.debuggable) return "This is a test (debug) build. Upload the signed release build: run npm run release:android in the mobile folder.";
+  if (apk.debuggable) return "This is a test (debug) build. Build the release app: npm run bundle:android in native-app.";
   let url: URL | null = null;
   try {
     url = apk.serverUrl ? new URL(apk.serverUrl) : null;
   } catch {
     url = null;
   }
-  if (!url) return "This app file doesn't say which address to open. Rebuild it with npm run release:android.";
+  if (!url) return "This app file doesn't say which site it talks to. Rebuild it with npm run bundle:android in native-app.";
+  if (allowLocal && /^(localhost|127\.0\.0\.1|10\.0\.2\.2)$/.test(url.hostname)) return null;
   if (url.protocol !== "https:" || /^(localhost|127\.|10\.|192\.168\.)/.test(url.hostname) || url.hostname.endsWith(".trycloudflare.com")) {
-    return `This app opens ${url.origin}, which only works on this computer or for a short time. Rebuild it with your fixed https address (SERVER_URL in mobile/.env).`;
+    return `This app opens ${url.origin}, which only works on this computer or for a short time. Rebuild it with your https address (ATTENDANCE_API_URL, npm run bundle:android in native-app).`;
   }
   return null;
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Check, CheckCheck, CircleAlert, Loader2, Lock, OctagonAlert, Plus, Send, Sunrise, Timer, Trash2 } from "lucide-react";
+import { Check, CheckCheck, CircleAlert, Loader2, Lock, OctagonAlert, PencilLine, Plus, Send, Sunrise, Timer, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { Controller, useFieldArray, useForm, useWatch, type FieldPath } from "react-hook-form";
@@ -13,11 +13,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { saveDailyReport } from "@/lib/actions/daily-reports";
 import type { DayHint, ReportRow } from "@/lib/daily-reports";
+import { pick } from "@/lib/nudge-copy";
 import { formatDate, formatDuration, WEEKDAYS, weekdayOf } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { blankTask, checkReportContent, fmtHours, MAX_TASK_TEXT, MAX_TASKS, reportSchema, TASK_STATUS_META, TASK_STATUSES, totalHours, type ReportInput, type ReportValues } from "@/lib/validations/daily-reports";
 import { checkAnswers, type AnswerValue, type FormField, type ReportForm } from "@/lib/validations/report-forms";
 import { ReportBody } from "./report-body";
+import { CelebrationArt, markJustSent, ReportStreak } from "./report-celebration";
 
 /** One custom field of the report form. */
 function AnswerField({ field: f, value, error, onChange }: { field: FormField; value: AnswerValue; error?: string; onChange: (v: AnswerValue) => void }) {
@@ -131,6 +133,8 @@ export function DayStrip({ dates, today, selected, onSelect, reports, hints }: {
   );
 }
 
+const THANKS = ["Thanks for the report!", "Report delivered. Your future self says thanks.", "Done and dusted. Thank you!", "Filed, sealed and delivered. Thanks!"] as const;
+
 function defaults(date: string, r: ReportRow | undefined): ReportInput {
   return r
     ? { date, tasks: r.tasks.length ? r.tasks.map((t) => ({ ...t })) : [blankTask()], summary: r.summary, tomorrowPlan: r.tomorrowPlan, blockers: r.blockers, answers: [] }
@@ -142,7 +146,25 @@ function defaults(date: string, r: ReportRow | undefined): ReportInput {
  * Give it a key per day + report version so switching days starts from fresh values.
  * `form` (from Settings → Report forms) decides which sections show and adds custom fields.
  */
-export function ReportComposer({ date, today, report, hint, form: reportForm }: { date: string; today: string; report: ReportRow | undefined; hint: DayHint | null; form: ReportForm }) {
+export function ReportComposer({
+  date,
+  today,
+  report,
+  hint,
+  form: reportForm,
+  startEditing = false,
+  stats,
+}: {
+  date: string;
+  today: string;
+  report: ReportRow | undefined;
+  hint: DayHint | null;
+  form: ReportForm;
+  /** Open a sent report straight in the form (from "Edit this report") */
+  startEditing?: boolean;
+  /** For the thank-you card: days in a row with a report, and this week's sent / due */
+  stats?: { streak: number; weekSent: number; weekDue: number };
+}) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const form = useForm<ReportInput, unknown, ReportValues>({ resolver: zodResolver(reportSchema), defaultValues: defaults(date, report) });
@@ -155,6 +177,8 @@ export function ReportComposer({ date, today, report, hint, form: reportForm }: 
   const S = reportForm.sections;
   const [answers, setAnswers] = useState<Record<string, AnswerValue>>(() => Object.fromEntries((report?.answers ?? []).map((a) => [a.id, a.value])));
   const [answerErrors, setAnswerErrors] = useState<Record<string, string>>({});
+  // A sent report shows as a thank-you card; "Edit report" opens the form again.
+  const [editing, setEditing] = useState(startEditing);
 
   const onSubmit = handleSubmit((raw) =>
     start(async () => {
@@ -183,6 +207,8 @@ export function ReportComposer({ date, today, report, hint, form: reportForm }: 
       }
       toast.success(res.message, { description: formatDate(date) });
       navigator.vibrate?.(30);
+      // The thank-you card that replaces the form celebrates once.
+      markJustSent(date);
       router.refresh();
     }),
   );
@@ -211,6 +237,34 @@ export function ReportComposer({ date, today, report, hint, form: reportForm }: 
         </header>
         <div className="px-5 py-5 sm:px-6">
           <ReportBody report={report} workedMinutes={worked} />
+        </div>
+      </section>
+    );
+  }
+
+  // Sent, not reviewed yet: thank them, show what went in, and offer to edit.
+  if (report && !editing) {
+    return (
+      <section className="rounded-xl bg-surface shadow-card" aria-labelledby="report-thanks" data-testid="report-sent">
+        <header className="flex items-center gap-4 border-b border-line px-5 py-5 sm:px-6">
+          <CelebrationArt date={date} />
+          <div className="min-w-0 flex-1">
+            <p className="text-caption text-ink-3">{heading}</p>
+            <h3 id="report-thanks" className="rise mt-0.5 text-title-3 text-ink">
+              {pick(THANKS, `${date}:${report.id}`)}
+            </h3>
+            <p className="mt-0.5 text-caption text-ink-3 tabular-nums">
+              Sent at {report.submittedAt}
+              {report.edited ? " · edited" : ""} · You can change it until it&apos;s reviewed.
+            </p>
+            {stats && <ReportStreak {...stats} />}
+          </div>
+        </header>
+        <div className="space-y-5 px-5 py-5 sm:px-6">
+          <ReportBody report={report} workedMinutes={worked} />
+          <Button type="button" variant="outline" className="max-md:h-11" onClick={() => setEditing(true)}>
+            <PencilLine /> Edit report
+          </Button>
         </div>
       </section>
     );

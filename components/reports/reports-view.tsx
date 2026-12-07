@@ -7,13 +7,13 @@ import { useMemo, useTransition } from "react";
 import { EmptyState, PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatValue, isNumeric, REPORT_KEYS, REPORT_META, type ReportKey } from "@/lib/reports/definitions";
 import type { ReportHistory } from "@/lib/daily-reports";
 import { HISTORY_META, HISTORY_REPORT, PAGE_SIZE, reportQuery, type ReportParams } from "@/lib/reports/params";
 import type { ReportColumn, ReportRow } from "@/lib/reports/types";
-import { addDays, formatDate, monthDates } from "@/lib/time";
+import { addDays, formatDate, monthDates, monthLabel } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { EmployeePicker, type PickerEmployee } from "./employee-picker";
 import { ReportHistoryList } from "./report-history";
@@ -39,6 +39,23 @@ function presets(today: string) {
     { label: "Last month", from: lastMonth[0]!, to: lastMonth.at(-1)! },
     { label: "Year to date", from: `${today.slice(0, 4)}-01-01`, to: today },
   ];
+}
+
+/** The last 24 months, newest first, each as a whole-month range (e.g. "November 2026"). */
+function recentMonths(today: string, count = 24) {
+  const out: { value: string; label: string; from: string; to: string }[] = [];
+  let month = today.slice(0, 7);
+  for (let i = 0; i < count; i++) {
+    const days = monthDates(month);
+    out.push({ value: month, label: monthLabel(month), from: days[0]!, to: days.at(-1)! });
+    month = addDays(days[0]!, -1).slice(0, 7);
+  }
+  return out;
+}
+
+/** The period dropdown's value for a range: a preset, a whole month, or "custom". */
+function periodValue(today: string, from: string, to: string): string {
+  return presets(today).find((p) => p.from === from && p.to === to)?.label ?? recentMonths(today).find((m) => m.from === from && m.to === to)?.value ?? "custom";
 }
 
 export function ReportsView({
@@ -239,16 +256,16 @@ export function ReportsView({
               </label>
             </div>
             <Select
-              value={presets(today).find((p) => p.from === params.from && p.to === params.to)?.label ?? "custom"}
+              value={periodValue(today, params.from, params.to)}
               onValueChange={(v) => {
-                const p = presets(today).find((x) => x.label === v);
-                if (p) setParams({ from: p.from, to: p.to });
+                const p = presets(today).find((x) => x.label === v) ?? recentMonths(today).find((m) => m.value === v);
+                if (p) setParams({ from: p.from, to: p.to, page: undefined });
               }}
             >
-              <SelectTrigger className="w-full sm:w-36" aria-label="Period">
+              <SelectTrigger className="w-full sm:w-44" aria-label="Period">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="max-h-80">
                 {presets(today).map((p) => (
                   <SelectItem key={p.label} value={p.label}>
                     {p.label}
@@ -257,6 +274,15 @@ export function ReportsView({
                 <SelectItem value="custom" disabled>
                   Custom range
                 </SelectItem>
+                <SelectSeparator />
+                <SelectGroup>
+                  <SelectLabel>Month</SelectLabel>
+                  {recentMonths(today).map((m) => (
+                    <SelectItem key={m.value} value={m.value} className="tabular-nums">
+                      {m.label}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
               </SelectContent>
             </Select>
             {branches.length > 1 && (

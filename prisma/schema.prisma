@@ -39,6 +39,12 @@ model AccessRole {
   scope        AccessScope @default(SELF)
   /// People with this role are expected to send a daily report (an employee can override it).
   dailyReports Boolean     @default(true)
+  /// Office only: outside their branch office (and without WFH / on duty / an exception) people
+  /// with this role get only the employee self-service parts of the app.
+  officeOnly   Boolean     @default(false)
+  /// Phone browser: false = on an Android phone, people with this role must use the app (the website
+  /// in a phone browser refuses to sign them in). Computers, tablets and iPhones are not affected.
+  phoneWeb     Boolean     @default(true)
   /// Set for the built-in roles (SUPER_ADMIN, HR, EMPLOYEE); those can't be deleted.
   systemKey    String?     @unique @db.VarChar(20)
   createdAt    DateTime    @default(now()) @db.DateTime(3)
@@ -56,22 +62,29 @@ model Branch {
   code         String?  @unique @db.VarChar(20)
   /// Shown on exports and PDFs for this branch's people (empty = the company address)
   address      String   @default("") @db.VarChar(500)
+  /// Indian state code (TN, KA, MH…) for professional tax and Labour Welfare Fund; null = the company's default state
+  state        String?  @db.VarChar(5)
   /// Office location for punching; null = not set (no location check for this branch)
   lat          Float?
   lng          Float?
   radiusMeters Int      @default(200)
+  /// Public internet addresses of the office network (one per line; IPv4, IPv4/CIDR or IPv6). A request from one counts as at this office
+  officeIps    String   @default("") @db.VarChar(500)
+  /// Office networks HR chose not to add (so they stop being suggested), one per line
+  ignoredIps   String   @default("") @db.VarChar(1000)
   /// The branch new employees go to by default (exactly one)
   isMain       Boolean  @default(false)
   active       Boolean  @default(true)
   createdAt    DateTime @default(now()) @db.DateTime(3)
   updatedAt    DateTime @updatedAt @db.DateTime(3)
 
-  employees      Employee[]            @relation("homeBranch")
-  punchEmployees EmployeePunchBranch[]
-  holidays       HolidayBranch[]
-  roles          AccessRoleBranch[]
-  punchesIn      AttendanceRecord[]    @relation("punchInBranch")
-  punchesOut     AttendanceRecord[]    @relation("punchOutBranch")
+  employees        Employee[]              @relation("homeBranch")
+  punchEmployees   EmployeePunchBranch[]
+  holidays         HolidayBranch[]
+  roles            AccessRoleBranch[]
+  punchesIn        AttendanceRecord[]      @relation("punchInBranch")
+  punchesOut       AttendanceRecord[]      @relation("punchOutBranch")
+  networkSightings OfficeNetworkSighting[]
 }
 
 /// Extra branches an employee may punch at, besides their own.
@@ -123,6 +136,10 @@ model User {
   mustChangePassword Boolean   @default(true)
   failedLoginCount   Int       @default(0)
   lockedUntil        DateTime? @db.DateTime(3)
+  /// Office-only roles: the last location check put them at the office until this time
+  officeOkUntil      DateTime? @db.DateTime(3)
+  /// Office-only roles: when the app last checked their location
+  officeCheckedAt    DateTime? @db.DateTime(3)
   lastLoginAt        DateTime? @db.DateTime(3)
   /// Last authenticated request (updated at most once a minute): "online now"
   lastSeenAt         DateTime? @db.DateTime(3)
@@ -136,6 +153,7 @@ model User {
   employee        Employee?
   notifications   Notification[]
   resetTokens     PasswordResetToken[]
+  mobileDevices   MobileDevice[]
   auditLogs       AuditLog[]
   approvals       AttendanceRequest[]  @relation("approver")
   enteredRequests AttendanceRequest[]  @relation("enteredBy")
@@ -182,28 +200,30 @@ enum EmployeeStatus {
 }
 
 model Employee {
-  id             Int            @id @default(autoincrement())
-  code           String         @unique @db.VarChar(20)
-  fullName       String         @db.VarChar(150)
-  phone          String?        @db.VarChar(20)
-  email          String?        @db.VarChar(191)
-  designationId  Int?
-  departmentId   Int?
-  joiningDate    DateTime       @db.Date
+  id                 Int            @id @default(autoincrement())
+  code               String         @unique @db.VarChar(20)
+  fullName           String         @db.VarChar(150)
+  phone              String?        @db.VarChar(20)
+  email              String?        @db.VarChar(191)
+  designationId      Int?
+  departmentId       Int?
+  joiningDate        DateTime       @db.Date
   /// For the birthday wishes on the dashboard (optional)
-  dateOfBirth    DateTime?      @db.Date
-  exitDate       DateTime?      @db.Date
-  status         EmployeeStatus @default(ACTIVE)
-  photoPath      String?        @db.VarChar(255)
-  managerId      Int?
+  dateOfBirth        DateTime?      @db.Date
+  exitDate           DateTime?      @db.Date
+  status             EmployeeStatus @default(ACTIVE)
+  photoPath          String?        @db.VarChar(255)
+  managerId          Int?
   /// Home branch: where they punch, which holidays apply, which branch-limited roles reach them
-  branchId       Int?
-  userId         Int?           @unique
+  branchId           Int?
+  userId             Int?           @unique
   /// Daily report: null = follow the sign-in role, true = always required, false = never.
-  reportRequired Boolean?
-  deletedAt      DateTime?      @db.DateTime(3)
-  createdAt      DateTime       @default(now()) @db.DateTime(3)
-  updatedAt      DateTime       @updatedAt @db.DateTime(3)
+  reportRequired     Boolean?
+  /// Office-only roles: HR lets this person use the full app from anywhere up to and including this day
+  remoteAllowedUntil DateTime?      @db.Date
+  deletedAt          DateTime?      @db.DateTime(3)
+  createdAt          DateTime       @default(now()) @db.DateTime(3)
+  updatedAt          DateTime       @updatedAt @db.DateTime(3)
 
   user          User?                 @relation(fields: [userId], references: [id])
   designation   Designation?          @relation(fields: [designationId], references: [id])
@@ -221,6 +241,11 @@ model Employee {
   expenses      ExpenseClaim[]
   assets        Asset[]
   assetEvents   AssetEvent[]
+  salaries      SalaryStructure[]
+  payInfo       EmployeePayInfo?
+  payslips      Payslip[]
+  tasks         Task[]
+  taskRepeats   TaskRecurrence[]
 
   @@index([status])
   @@index([deletedAt])
@@ -420,52 +445,60 @@ enum HalfDaySession {
 }
 
 model AttendanceRequest {
-  id              Int             @id @default(autoincrement())
-  employeeId      Int
-  type            RequestType
-  status          RequestStatus   @default(PENDING)
-  leaveTypeId     Int?
-  fromDate        DateTime        @db.Date
-  toDate          DateTime        @db.Date
-  halfDay         HalfDaySession?
+  id                 Int             @id @default(autoincrement())
+  employeeId         Int
+  type               RequestType
+  status             RequestStatus   @default(PENDING)
+  leaveTypeId        Int?
+  fromDate           DateTime        @db.Date
+  toDate             DateTime        @db.Date
+  halfDay            HalfDaySession?
   /// "HH:mm" IST, for permission / on-duty time ranges and regularization punches
-  startTime       String?         @db.Char(5)
-  endTime         String?         @db.Char(5)
+  startTime          String?         @db.Char(5)
+  endTime            String?         @db.Char(5)
   /// Days counted against the leave balance (0.5 for a half day)
-  days            Decimal?        @db.Decimal(5, 1)
-  reason          String          @db.VarChar(1000)
-  attachmentPath  String?         @db.VarChar(255)
-  approverId      Int?
-  decidedAt       DateTime?       @db.DateTime(3)
-  decisionComment String?         @db.VarChar(500)
+  days               Decimal?        @db.Decimal(5, 1)
+  /// Sandwich rule of the leave type when the request was made (kept so a later change to the type
+  /// never rewrites a past leave): weekly offs / holidays between two leave days count as leave.
+  sandwichWeeklyOffs Boolean         @default(false)
+  sandwichHolidays   Boolean         @default(false)
+  reason             String          @db.VarChar(1000)
+  attachmentPath     String?         @db.VarChar(255)
+  approverId         Int?
+  decidedAt          DateTime?       @db.DateTime(3)
+  decisionComment    String?         @db.VarChar(500)
   /// Set when HR / a manager entered the request for the employee (it is approved on entry)
-  enteredById     Int?
+  enteredById        Int?
   /// Two-step approval: the team lead's approval (the request stays PENDING until an admin decides)
-  firstApproverId Int?
-  firstApprovedAt DateTime?       @db.DateTime(3)
-  firstComment    String?         @db.VarChar(500)
-  createdAt       DateTime        @default(now()) @db.DateTime(3)
-  updatedAt       DateTime        @updatedAt @db.DateTime(3)
+  firstApproverId    Int?
+  firstApprovedAt    DateTime?       @db.DateTime(3)
+  firstComment       String?         @db.VarChar(500)
+  createdAt          DateTime        @default(now()) @db.DateTime(3)
+  updatedAt          DateTime        @updatedAt @db.DateTime(3)
 
-  employee  Employee   @relation(fields: [employeeId], references: [id])
-  leaveType LeaveType? @relation(fields: [leaveTypeId], references: [id])
-  approver  User?      @relation("approver", fields: [approverId], references: [id])
-  enteredBy User?      @relation("enteredBy", fields: [enteredById], references: [id])
-  firstApprover User?  @relation("firstApprover", fields: [firstApproverId], references: [id])
+  employee      Employee   @relation(fields: [employeeId], references: [id])
+  leaveType     LeaveType? @relation(fields: [leaveTypeId], references: [id])
+  approver      User?      @relation("approver", fields: [approverId], references: [id])
+  enteredBy     User?      @relation("enteredBy", fields: [enteredById], references: [id])
+  firstApprover User?      @relation("firstApprover", fields: [firstApproverId], references: [id])
 
   @@index([employeeId, fromDate])
   @@index([status, type])
 }
 
 model LeaveType {
-  id              Int     @id @default(autoincrement())
-  code            String  @unique @db.VarChar(10)
-  name            String  @db.VarChar(50)
-  yearlyQuota     Decimal @default(0) @db.Decimal(5, 1)
-  isPaid          Boolean @default(true)
-  carryForward    Boolean @default(false)
-  maxCarryForward Decimal @default(0) @db.Decimal(5, 1)
-  isActive        Boolean @default(true)
+  id                 Int     @id @default(autoincrement())
+  code               String  @unique @db.VarChar(10)
+  name               String  @db.VarChar(50)
+  yearlyQuota        Decimal @default(0) @db.Decimal(5, 1)
+  isPaid             Boolean @default(true)
+  carryForward       Boolean @default(false)
+  maxCarryForward    Decimal @default(0) @db.Decimal(5, 1)
+  isActive           Boolean @default(true)
+  /// Sandwich rule: weekly offs / holidays between two leave days of one request count as leave
+  /// (balance, attendance and payroll). Off = they stay weekly offs / holidays.
+  sandwichWeeklyOffs Boolean @default(false)
+  sandwichHolidays   Boolean @default(false)
 
   balances     LeaveBalance[]
   requests     AttendanceRequest[]
@@ -817,4 +850,436 @@ model ReportTemplate {
   departmentIds  Json
   createdAt      DateTime @default(now()) @db.DateTime(3)
   updatedAt      DateTime @updatedAt @db.DateTime(3)
+}
+
+/// A GPS-checked punch at a branch came from this network: the office's current address, offered to HR
+/// in Settings → Branches when it isn't listed yet. One row per person per day; old rows are cleared nightly.
+model OfficeNetworkSighting {
+  id         Int      @id @default(autoincrement())
+  branchId   Int
+  /// IPv4 address, or an IPv6 /64 (see lib/office-network.ts networkFor)
+  network    String   @db.VarChar(64)
+  employeeId Int
+  day        DateTime @db.Date
+  createdAt  DateTime @default(now()) @db.DateTime(3)
+
+  branch Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@unique([branchId, network, employeeId, day])
+  @@index([day])
+}
+
+/// A phone signed in to the mobile app. Accounts with an employee record may have one active phone,
+/// so nobody can punch for a colleague from their own phone; HR resets it when someone changes phones.
+model MobileDevice {
+  id               Int       @id @default(autoincrement())
+  userId           Int
+  /// Random id the app creates on install (kept in the phone's secure storage)
+  installId        String    @db.VarChar(64)
+  /// "Pixel 7 · Android 15"
+  name             String    @db.VarChar(100)
+  platform         String    @db.VarChar(10)
+  appVersion       String    @default("") @db.VarChar(20)
+  /// sha256 of the current refresh token (the token itself is only on the phone)
+  refreshHash      String    @unique @db.Char(64)
+  refreshExpiresAt DateTime  @db.DateTime(3)
+  /// The refresh token before the last swap: seen again within a minute = a retry, later = stolen (signs the phone out)
+  prevRefreshHash  String?   @unique @db.Char(64)
+  rotatedAt        DateTime? @db.DateTime(3)
+  /// The account's sessionVersion when signed in: a password change or "sign out everywhere" ends it
+  sessionVersion   Int
+  /// For push notifications (Firebase / Apple), once set up
+  pushToken        String?   @db.VarChar(255)
+  /// The phone's hardware key from this sign-in (P-256 public key, base64 SPKI): signs every refresh and change
+  publicKey        String?   @db.VarChar(200)
+  /// The key's certificate passed every check: secure hardware, this sign-in, the official app, a locked phone, Google's root
+  keyVerified      Boolean   @default(false)
+  /// strongbox | tee | software | none
+  keyLevel         String?   @db.VarChar(10)
+  /// What the check found, in words for HR
+  keyNote          String?   @db.VarChar(160)
+  createdAt        DateTime  @default(now()) @db.DateTime(3)
+  lastSeenAt       DateTime  @default(now()) @db.DateTime(3)
+  revokedAt        DateTime? @db.DateTime(3)
+  /// signed-out | replaced | reset-by-hr | token-reuse | expired
+  revokedReason    String?   @db.VarChar(30)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+}
+
+/// One-time values the app has already used: each signed request's nonce ("n:...") and each sign-in
+/// challenge ("c:..."). Kept in the database so a captured request can't be replayed on another
+/// server process or after a restart. Rows are deleted once they expire.
+model MobileNonce {
+  nonce     String   @id @db.VarChar(80)
+  expiresAt DateTime @db.DateTime(3)
+
+  @@index([expiresAt])
+}
+
+// ---------------------------------------------------------------------------
+// Payroll
+// ---------------------------------------------------------------------------
+
+/// EMPLOYER: paid by the company on top of the salary (insurance, meal card…): shown on the payslip and in cost to company, not deducted.
+enum PayComponentKind {
+  EARNING
+  DEDUCTION
+  EMPLOYER
+}
+
+/// Income tax regime a person chose for the financial year.
+enum TaxRegime {
+  NEW
+  OLD
+}
+
+/// How a salary part's monthly amount is worked out.
+/// FIXED: each person's own amount (their salary setup) · PERCENT: a percent of Basic or of gross
+/// · SLAB: an amount by gross slabs (professional tax).
+enum PayCalc {
+  FIXED
+  PERCENT
+  SLAB
+}
+
+enum PayBase {
+  BASIC
+  GROSS
+}
+
+/// A salary part admins set up: an earning (Basic, HRA, allowances) or a deduction (PF, ESI, PT, TDS).
+model PayComponent {
+  id         Int              @id @default(autoincrement())
+  name       String           @db.VarChar(60)
+  /// Short code for the register and imports (BASIC, HRA, PF)
+  code       String           @unique @db.VarChar(20)
+  kind       PayComponentKind
+  calc       PayCalc          @default(FIXED)
+  percent    Decimal?         @db.Decimal(6, 3)
+  percentOf  PayBase?
+  /// Most this part can be in a month (e.g. PF 1,800)
+  maxAmount  Decimal?         @db.Decimal(12, 2)
+  /// Applies only when the full-month gross is at most this (e.g. ESI 21,000)
+  grossLimit Decimal?         @db.Decimal(12, 2)
+  /// SLAB: [{ "upTo": 15000 | null, "amount": 0 }] in rising order; null = and above
+  slabs      Json?
+  /// Reduced in proportion to loss-of-pay days
+  prorate    Boolean          @default(true)
+  /// The Basic part (the base for "percent of Basic")
+  isBasic    Boolean          @default(false)
+  /// Earnings: counts as "wages" under the Labour Codes, the base for PF, bonus and gratuity (Basic, DA, retaining allowance)
+  inWages    Boolean          @default(false)
+  /// Earnings: counts for ESI (most pay does; e.g. annual bonus doesn't)
+  inEsiWages Boolean          @default(true)
+  /// Earnings: counts as taxable income for TDS (false for fully exempt allowances)
+  taxable    Boolean          @default(true)
+  sortOrder  Int              @default(0)
+  isActive   Boolean          @default(true)
+  createdAt  DateTime         @default(now()) @db.DateTime(3)
+  updatedAt  DateTime         @updatedAt @db.DateTime(3)
+
+  lines SalaryLine[]
+}
+
+/// A person's monthly salary from a date on (a raise adds a new one, so past months keep theirs).
+model SalaryStructure {
+  id            Int      @id @default(autoincrement())
+  employeeId    Int
+  effectiveFrom DateTime @db.Date
+  note          String?  @db.VarChar(200)
+  createdById   Int?
+  createdByName String?  @db.VarChar(150)
+  createdAt     DateTime @default(now()) @db.DateTime(3)
+
+  employee Employee     @relation(fields: [employeeId], references: [id])
+  lines    SalaryLine[]
+
+  @@unique([employeeId, effectiveFrom])
+}
+
+/// The full-month amount of one FIXED part in a salary structure.
+model SalaryLine {
+  id          Int     @id @default(autoincrement())
+  structureId Int
+  componentId Int
+  amount      Decimal @db.Decimal(12, 2)
+
+  structure SalaryStructure @relation(fields: [structureId], references: [id], onDelete: Cascade)
+  component PayComponent    @relation(fields: [componentId], references: [id])
+
+  @@unique([structureId, componentId])
+}
+
+/// Bank and statutory numbers for payslips and the bank transfer list (payroll.manage only).
+model EmployeePayInfo {
+  employeeId    Int       @id
+  bankName      String?   @db.VarChar(100)
+  accountNumber String?   @db.VarChar(30)
+  ifsc          String?   @db.VarChar(15)
+  pan           String?   @db.VarChar(10)
+  uan           String?   @db.VarChar(20)
+  esiNumber     String?   @db.VarChar(20)
+  /// Government rules this person follows (each defaults to on; HR switches one off for exempt staff)
+  pfEnabled     Boolean   @default(true)
+  /// PF on the full wages instead of the ₹15,000 ceiling (higher PF, employee and employer)
+  pfFullWage    Boolean   @default(false)
+  /// Voluntary PF: extra percent of PF wages the employee chose (employee only)
+  vpfPercent    Decimal?  @db.Decimal(5, 2)
+  esiEnabled    Boolean   @default(true)
+  ptEnabled     Boolean   @default(true)
+  lwfEnabled    Boolean   @default(true)
+  taxRegime     TaxRegime @default(NEW)
+  /// Fixed monthly TDS that replaces the automatic figure (null = work it out)
+  tdsMonthly    Decimal?  @db.Decimal(12, 2)
+  /// Income-tax declarations for the year: rent, 80C, 80D, home-loan interest, other income, previous employer
+  declarations  Json?
+  updatedAt     DateTime  @updatedAt @db.DateTime(3)
+
+  employee Employee @relation(fields: [employeeId], references: [id])
+}
+
+/// DRAFT: HR is checking it (employees don't see it) · LOCKED: final, payslips visible.
+enum PayrollRunStatus {
+  DRAFT
+  LOCKED
+}
+
+/// CALCULATED from attendance and salary setup, or IMPORTED from an old Excel sheet.
+enum PayrollSource {
+  CALCULATED
+  IMPORTED
+}
+
+/// One month's payroll.
+model PayrollRun {
+  id           Int              @id @default(autoincrement())
+  /// YYYY-MM
+  month        String           @unique @db.Char(7)
+  status       PayrollRunStatus @default(DRAFT)
+  source       PayrollSource    @default(CALCULATED)
+  calculatedAt DateTime?        @db.DateTime(3)
+  lockedAt     DateTime?        @db.DateTime(3)
+  lockedById   Int?
+  lockedByName String?          @db.VarChar(150)
+  note         String?          @db.VarChar(500)
+  createdAt    DateTime         @default(now()) @db.DateTime(3)
+  updatedAt    DateTime         @updatedAt @db.DateTime(3)
+
+  payslips Payslip[]
+}
+
+/// One person's pay for a month. Everything shown on the payslip is a snapshot, so later
+/// changes to salary parts or the employee record never rewrite a past payslip.
+model Payslip {
+  id            Int           @id @default(autoincrement())
+  runId         Int
+  employeeId    Int
+  /// Days in the month (or the fixed divisor), days employed, payable and loss-of-pay days
+  monthDays     Decimal       @db.Decimal(5, 1)
+  employedDays  Decimal       @db.Decimal(5, 1)
+  payableDays   Decimal       @db.Decimal(5, 1)
+  lopDays       Decimal       @db.Decimal(5, 1)
+  overtimeHours Decimal       @default(0) @db.Decimal(7, 2)
+  gross         Decimal       @db.Decimal(12, 2)
+  deductions    Decimal       @db.Decimal(12, 2)
+  net           Decimal       @db.Decimal(12, 2)
+  /// [{ componentId, code, name, kind, full, amount }]
+  lines         Json
+  /// HR additions: [{ kind: EARNING | DEDUCTION, label, amount, note }] (bonus, advance recovery…)
+  adjustments   Json?
+  /// Name, code, designation, department, joining date, bank and statutory numbers as printed
+  details       Json
+  source        PayrollSource @default(CALCULATED)
+  createdAt     DateTime      @default(now()) @db.DateTime(3)
+  updatedAt     DateTime      @updatedAt @db.DateTime(3)
+
+  run      PayrollRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  employee Employee   @relation(fields: [employeeId], references: [id])
+
+  @@unique([runId, employeeId])
+  @@index([employeeId])
+}
+
+// ---------------------------------------------------------------------------
+// Tasks
+// ---------------------------------------------------------------------------
+
+/// A step tasks move through (To do → In progress → Review → Done). Admins set them up.
+model TaskStage {
+  id        Int      @id @default(autoincrement())
+  name      String   @unique @db.VarChar(40)
+  sortOrder Int      @default(0)
+  /// Reaching this stage finishes the task
+  isDone    Boolean  @default(false)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now()) @db.DateTime(3)
+
+  tasks Task[]
+}
+
+/// A kind of task (Client work, Internal, Support), each with its own extra fields.
+model TaskType {
+  id        Int      @id @default(autoincrement())
+  name      String   @unique @db.VarChar(60)
+  sortOrder Int      @default(0)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now()) @db.DateTime(3)
+
+  tasks     Task[]
+  fields    TaskField[]
+  recurring TaskRecurrence[]
+}
+
+model TaskPriority {
+  id        Int      @id @default(autoincrement())
+  name      String   @unique @db.VarChar(30)
+  sortOrder Int      @default(0)
+  /// Default due date: this many days after the task is given (null = no default)
+  dueInDays Int?
+  /// Colour from the status palette: absent | late | halfday | leave | holiday | weeklyoff | pending | present
+  tone      String   @default("weeklyoff") @db.VarChar(12)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now()) @db.DateTime(3)
+
+  tasks     Task[]
+  recurring TaskRecurrence[]
+}
+
+enum TaskFieldKind {
+  TEXT
+  NUMBER
+  DATE
+  SELECT
+  CHECKBOX
+}
+
+/// An extra field on tasks: for one task type, or every task (typeId null).
+model TaskField {
+  id        Int           @id @default(autoincrement())
+  typeId    Int?
+  label     String        @db.VarChar(60)
+  kind      TaskFieldKind
+  /// SELECT: the choices, ["Website", "App"]
+  options   Json?
+  required  Boolean       @default(false)
+  sortOrder Int           @default(0)
+  isActive  Boolean       @default(true)
+  createdAt DateTime      @default(now()) @db.DateTime(3)
+
+  type TaskType? @relation(fields: [typeId], references: [id], onDelete: Cascade)
+}
+
+model Task {
+  id            Int       @id @default(autoincrement())
+  title         String    @db.VarChar(200)
+  description   String?   @db.Text
+  typeId        Int?
+  priorityId    Int?
+  stageId       Int
+  /// Who does it
+  assigneeId    Int
+  /// Who gave it (id and name kept without a foreign key, so history survives deleted sign-ins)
+  createdById   Int?
+  createdByName String    @db.VarChar(150)
+  dueDate       DateTime? @db.Date
+  completedAt   DateTime? @db.DateTime(3)
+  /// Custom field answers: { "<fieldId>": value }
+  values        Json?
+  recurrenceId  Int?
+  deletedAt     DateTime? @db.DateTime(3)
+  createdAt     DateTime  @default(now()) @db.DateTime(3)
+  updatedAt     DateTime  @updatedAt @db.DateTime(3)
+
+  type       TaskType?       @relation(fields: [typeId], references: [id])
+  priority   TaskPriority?   @relation(fields: [priorityId], references: [id])
+  stage      TaskStage       @relation(fields: [stageId], references: [id])
+  assignee   Employee        @relation(fields: [assigneeId], references: [id])
+  recurrence TaskRecurrence? @relation(fields: [recurrenceId], references: [id], onDelete: SetNull)
+  activity   TaskActivity[]
+
+  @@index([assigneeId, stageId])
+  @@index([createdById])
+  @@index([dueDate])
+  @@index([deletedAt])
+}
+
+enum TaskActivityKind {
+  CREATED
+  COMMENT
+  STAGE
+  ASSIGNEE
+  EDIT
+}
+
+/// The task's history and comments, newest last.
+model TaskActivity {
+  id        Int              @id @default(autoincrement())
+  taskId    Int
+  kind      TaskActivityKind
+  actorId   Int?
+  actorName String           @db.VarChar(150)
+  body      String?          @db.VarChar(2000)
+  /// STAGE: { from, to } · ASSIGNEE: { from, to } · EDIT: changed fields
+  meta      Json?
+  createdAt DateTime         @default(now()) @db.DateTime(3)
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([taskId, createdAt])
+}
+
+enum TaskFrequency {
+  DAILY
+  WEEKLY
+  MONTHLY
+}
+
+/// A task given again and again (every day, a weekday each week, a day each month).
+model TaskRecurrence {
+  id            Int           @id @default(autoincrement())
+  title         String        @db.VarChar(200)
+  description   String?       @db.Text
+  typeId        Int?
+  priorityId    Int?
+  assigneeId    Int
+  frequency     TaskFrequency
+  /// WEEKLY: 0 = Sunday … 6 = Saturday
+  weekday       Int?
+  /// MONTHLY: 1–31 (a shorter month uses its last day)
+  dayOfMonth    Int?
+  /// Due this many days after each one is given (null = no due date)
+  dueInDays     Int?
+  values        Json?
+  /// The next day a task is given
+  nextOn        DateTime      @db.Date
+  isActive      Boolean       @default(true)
+  createdById   Int?
+  createdByName String        @db.VarChar(150)
+  createdAt     DateTime      @default(now()) @db.DateTime(3)
+  updatedAt     DateTime      @updatedAt @db.DateTime(3)
+
+  type     TaskType?     @relation(fields: [typeId], references: [id])
+  priority TaskPriority? @relation(fields: [priorityId], references: [id])
+  assignee Employee      @relation(fields: [assigneeId], references: [id])
+  tasks    Task[]
+
+  @@index([isActive, nextOn])
+}
+
+/// "Something changed" signals for open screens (lib/live.ts): each server process reads new rows
+/// every few seconds while someone is connected. No data, only what to refetch; rows last minutes.
+model LiveEvent {
+  id         Int      @id @default(autoincrement())
+  /// attendance | requests | notify
+  topic      String   @db.VarChar(16)
+  /// For "notify": whose bell
+  userId     Int?
+  /// For attendance / requests: whose record changed
+  employeeId Int?
+  createdAt  DateTime @default(now()) @db.DateTime(3)
+
+  @@index([createdAt])
 }

@@ -182,6 +182,7 @@ export async function getEmployee(id: number) {
     branchId: e.branchId,
     punchBranches: e.punchBranches.map((p) => p.branch),
     reportRequired: e.reportRequired,
+    remoteAllowedUntil: e.remoteAllowedUntil ? dbToYmd(e.remoteAllowedUntil) : "",
     reports: e.reports,
     user: e.user,
     shiftId: current?.shiftId ?? null,

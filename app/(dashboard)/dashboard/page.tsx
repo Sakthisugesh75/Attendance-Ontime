@@ -22,7 +22,9 @@ import { employeeInsights } from "@/lib/attendance/insights";
 import { DASHBOARD_LAYOUT_COOKIE, parseDashboardLayout } from "@/lib/dashboard-layout";
 import { monthOverview } from "@/lib/attendance/overview";
 import { hasPermission, requireUser, scopeEmployeeIds } from "@/lib/session";
+import { requestIp } from "@/lib/audit";
 import { punchOffices } from "@/lib/branches";
+import { officeOnNetwork } from "@/lib/office-network";
 import { androidApp } from "@/lib/mobile-app";
 import { getSetting } from "@/lib/settings";
 import { formatClock, formatDate, formatDuration, istDate, monthLabel, WEEKDAYS, weekdayOf } from "@/lib/time";
@@ -61,6 +63,8 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
     user.employeeId && layout === "insights" ? employeeInsights(user.employeeId) : null,
   ]);
   const homeOffice = offices?.home && offices.home.lat !== null && offices.home.lng !== null ? { lat: offices.home.lat, lng: offices.home.lng!, radiusMeters: offices.home.radiusMeters } : null;
+  // On the office Wi-Fi: the punch card skips asking for GPS (the server checks the address again).
+  const onOfficeNetwork = !!offices && !!officeOnNetwork(await requestIp(), offices.allowed);
   const firstName = user.name.split(" ")[0];
 
   // Insights: the punch card beside this week's hours, then how the month compares with the last.
@@ -68,7 +72,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
     <div className="space-y-6 lg:space-y-8">
       <LiveRefresh seconds={60} />
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
-        <PunchCard today={mine.today} geofenceEnabled={geofence.enabled} selfieRequired={punch.selfieRequired} writesReports={user.writesReports} />
+        <PunchCard today={mine.today} geofenceEnabled={geofence.enabled} onOfficeNetwork={onOfficeNetwork} selfieRequired={punch.selfieRequired} writesReports={user.writesReports} />
         <WeekCard insights={insights} />
       </div>
       {geofence.enabled && homeOffice && <ArrivalPunch office={homeOffice} date={mine.today.date} punchedIn={!!mine.today.punchInAt} />}
@@ -91,7 +95,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
     <div className="space-y-6 lg:space-y-8">
       <LiveRefresh seconds={60} />
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
-        <PunchCard today={mine.today} geofenceEnabled={geofence.enabled} selfieRequired={punch.selfieRequired} writesReports={user.writesReports} />
+        <PunchCard today={mine.today} geofenceEnabled={geofence.enabled} onOfficeNetwork={onOfficeNetwork} selfieRequired={punch.selfieRequired} writesReports={user.writesReports} />
         <QuickActions stacked writesReports={user.writesReports} />
       </div>
       {geofence.enabled && homeOffice && <ArrivalPunch office={homeOffice} date={mine.today.date} punchedIn={!!mine.today.punchInAt} />}
@@ -102,7 +106,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
         <StatCard icon={CalendarCheck} label="Days present" value={`${mine.stats.presentDays}/${mine.stats.workingDaysSoFar}`} hint="Working days so far" tone="present" />
       </div>
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] lg:gap-6">
-        <MonthCalendar month={mine.month} days={mine.calendar} />
+        <MonthCalendar month={mine.month} days={mine.calendar} canFix />
         <div className="flex flex-col gap-4">
           {user.writesReports && <TodayReportCard employeeId={user.employeeId!} />}
           <RequestsSummaryCard employeeId={user.employeeId!} />
@@ -141,7 +145,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
         </div>
       </div>
 
-      {apk && <GetAppBanner version={apk.version} />}
+      {apk && <GetAppBanner version={apk.version} size={apk.size} />}
 
       {overview ? (
         myDay ? (

@@ -1,0 +1,7 @@
+{
+  "name": "device-key",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The phone's hardware signing key (Android Keystore) for Attendance Desk",
+  "main": "index.ts"
+}

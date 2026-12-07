@@ -20,6 +20,7 @@ const eslintConfig = [
       "playwright-report/**",
       "storage/**",
       "mobile/**",
+      "native-app/**",
       "out/**",
       "build/**",
       "next-env.d.ts",

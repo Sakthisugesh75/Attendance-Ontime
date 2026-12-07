@@ -1,27 +1,37 @@
-import { Smartphone } from "lucide-react";
+import { Download } from "lucide-react";
 import { headers } from "next/headers";
-import Link from "next/link";
+import { Button } from "@/components/ui/button";
+import { fileSize } from "@/lib/file-size";
 import { androidApp } from "@/lib/mobile-app";
+import { safeNextPath } from "@/lib/safe-next";
 import { LoginForm } from "./login-form";
 
 export const metadata = { title: "Sign in" };
 
 export default async function LoginPage({ searchParams }: { searchParams: Promise<{ next?: string }> }) {
   const { next } = await searchParams;
-  // Only same-site paths, never an absolute URL.
-  const safeNext = next?.startsWith("/") && !next.startsWith("//") ? next : "/dashboard";
-  // Offer the Android app, except inside the app itself (it adds AttendanceDeskApp to its user agent).
-  const inApp = ((await headers()).get("user-agent") ?? "").includes("AttendanceDeskApp");
-  const app = inApp ? null : await androidApp();
+  const safeNext = safeNextPath(next);
+  // Offer the Android app, except inside the app itself and on iPhones.
+  const ua = (await headers()).get("user-agent") ?? "";
+  const offer = !ua.includes("AttendanceDeskApp") && !/iPhone|iPad|iPod/i.test(ua);
+  const app = offer ? await androidApp() : null;
   return (
     <>
       <LoginForm next={safeNext} />
       {app && (
-        <div className="mt-5 border-t border-line pt-4 text-center">
-          <Link href="/app" className="inline-flex min-h-11 items-center gap-2 rounded-full px-3 text-label text-ink-2 underline-offset-4 outline-none hover:text-ink hover:underline focus-visible:ring-2 focus-visible:ring-brand">
-            <Smartphone aria-hidden className="size-4 text-ink-3" />
-            Get the Android app
-          </Link>
+        <div className="mt-5 space-y-1.5 border-t border-line pt-4 text-center">
+          <Button asChild variant="outline" className="w-full">
+            <a href="/app/download" download>
+              <Download aria-hidden />
+              Download the Android app
+            </a>
+          </Button>
+          <p className="text-caption text-ink-3 tabular-nums">
+            Version {app.version} · {fileSize(app.size)} ·{" "}
+            <a href="/app" className="underline underline-offset-4 outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-brand">
+              How to install
+            </a>
+          </p>
         </div>
       )}
     </>

@@ -110,13 +110,24 @@ export async function cancelClaim(id: number): Promise<ExpenseResult> {
   return guarded("cancelClaim", async () => {
     const actor = await actionUser();
     z.number().int().positive().parse(id);
-    const c = await prisma.expenseClaim.findUnique({ where: { id } });
+    const c = await prisma.expenseClaim.findUnique({ where: { id }, include: { category: { select: { name: true } }, employee: { select: { id: true, fullName: true, manager: { select: { userId: true } } } } } });
     if (!c || c.employeeId !== actor.employeeId) return fail("This claim no longer exists.");
     if (c.status !== "PENDING_MANAGER" && c.status !== "PENDING_HR") return fail("Only claims still waiting for approval can be cancelled.");
-    await prisma.$transaction(async (tx) => {
-      await tx.expenseClaim.update({ where: { id }, data: { status: "CANCELLED" } });
+    const cancelled = await prisma.$transaction(async (tx) => {
+      // Only if nobody decided it in the meantime (an approval or payment at the same moment wins).
+      const r = await tx.expenseClaim.updateMany({ where: { id, status: c.status }, data: { status: "CANCELLED" } });
+      if (!r.count) return false;
       await writeAudit({ actorId: actor.id, action: "CANCEL", entity: "ExpenseClaim", entityId: id, before: { status: c.status } }, tx);
+      return true;
     });
+    if (!cancelled) return fail("This claim was just decided, so it can't be cancelled now. Refresh to see it.");
+    // Tell whoever it was waiting on, so it doesn't sit in their list as a surprise.
+    const waitingOn = c.status === "PENDING_MANAGER" && c.employee.manager?.userId ? [c.employee.manager.userId] : await recipientsFor("expenses.manage", c.employee.id);
+    await notifyUsers(
+      waitingOn.filter((u) => u !== actor.id),
+      { title: `Expense claim withdrawn: ${c.employee.fullName}`, body: `${describe(c)}
+${c.employee.fullName} withdrew this claim. Nothing to decide.`, link: `/expenses?view=approvals&id=${id}` },
+    ).catch((e) => console.error("notify failed", e));
     return done("Claim cancelled");
   });
 }

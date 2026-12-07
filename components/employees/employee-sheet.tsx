@@ -45,6 +45,7 @@ function defaults(options: EmployeeFormOptions, employee?: EmployeeDetail | null
       branchId: employee.branchId ?? options.branches[0]?.id ?? null,
       punchBranchIds: employee.punchBranches.map((b) => b.id),
       reportRequired: employee.reportRequired === true ? "YES" : employee.reportRequired === false ? "NO" : "ROLE",
+      remoteAllowedUntil: employee.remoteAllowedUntil,
       shiftId: employee.shiftId ?? options.shifts[0]?.id ?? 0,
       shiftEffectiveFrom: options.today,
       login: { enabled: !!employee.user?.isActive, accessRoleId: employee.user?.accessRoleId ?? options.employeeRoleId },
@@ -64,6 +65,7 @@ function defaults(options: EmployeeFormOptions, employee?: EmployeeDetail | null
     branchId: options.branches[0]?.id ?? null,
     punchBranchIds: [],
     reportRequired: "ROLE",
+    remoteAllowedUntil: "",
     shiftId: options.shifts.find((s) => s.isDefault)?.id ?? options.shifts[0]?.id ?? 0,
     shiftEffectiveFrom: "",
     login: { enabled: true, accessRoleId: options.employeeRoleId },
@@ -328,6 +330,14 @@ export function EmployeeSheet({
                   )}
                 />
                 <p className="text-caption text-ink-3">Whether they send an end-of-day report, get the reminder and show as &quot;missing&quot;.</p>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="remoteAllowedUntil">
+                  Allow from anywhere until <span className="font-normal text-ink-3">(optional)</span>
+                </Label>
+                <Input id="remoteAllowedUntil" type="date" min={options.today} className="w-full tabular-nums sm:w-72" aria-invalid={!!errors.remoteAllowedUntil} {...register("remoteAllowedUntil")} />
+                {err(errors.remoteAllowedUntil?.message)}
+                <p className="text-caption text-ink-3">Only matters for office-only roles: full access away from the office up to and including this day, e.g. while travelling.</p>
               </div>
             </fieldset>
 

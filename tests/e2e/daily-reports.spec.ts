@@ -66,8 +66,11 @@ test("an employee writes today's report with tasks, hours and a blocker", async 
   await form.getByRole("button", { name: "Send report" }).click();
   await expect(page.getByText("Report sent")).toBeVisible();
 
-  // The day is marked as sent, the form now updates, and history lists it.
+  // The day is marked as sent, a thank-you card replaces the form, and history lists it.
   await expect(page.getByTestId(`day-${today}`)).toContainText("Sent");
+  const sent = page.getByTestId("report-sent");
+  await expect(sent).toContainText(/Thank|Thanks|thanks/);
+  await sent.getByRole("button", { name: "Edit report" }).click();
   await expect(form.getByRole("button", { name: "Update report" })).toBeVisible();
   const history = page.getByTestId(`history-${today}`);
   await expect(history).toContainText("Prepared the vendor payment sheet");

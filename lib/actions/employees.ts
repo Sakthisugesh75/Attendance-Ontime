@@ -8,13 +8,16 @@ import type { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { assignAccessRole } from "@/lib/access/assign";
-import { branchAssignError, type Scope } from "@/lib/access/permissions";
+import { branchAssignError, cleanPermissions, type Scope } from "@/lib/access/permissions";
+import { clearLoginBlocks } from "@/lib/credentials";
 import { recomputeRange } from "@/lib/attendance/service";
 import { writeAudit } from "@/lib/audit";
 import { nextEmployeeCode } from "@/lib/employees";
+import { looksLikeImage } from "@/lib/upload-guards";
 import { prisma } from "@/lib/prisma";
 import { actionUser, Forbidden, hasPermission, scopeEmployeeIds, type SessionUser } from "@/lib/session";
 import { addDays, dbToYmd, istDate, ymdToDb } from "@/lib/time";
+import { accountRankError, grantError } from "@/lib/validations/access";
 import { employeeSchema, type EmployeeInput, type EmployeeValues } from "@/lib/validations/employee";
 
 export type EmployeeResult =
@@ -56,14 +59,17 @@ function uniqueError(err: unknown): EmployeeResult | null {
 
 type RoleRow = { id: number; name: string; systemKey: string | null };
 /** A role being given to someone, with what's needed to check it. */
-type AssignRole = RoleRow & { scope: Scope; branches: { branchId: number }[] };
-type Account = { id: number; role: string; accessRoleId: number | null; accessRole: RoleRow | null } | null;
+type AssignRole = RoleRow & { scope: Scope; permissions: Prisma.JsonValue; branches: { branchId: number }[] };
+type AccountRole = RoleRow & { permissions: Prisma.JsonValue; scope: Scope; branches: { branchId: number }[] };
+type Account = { id: number; role: string; accessRoleId: number | null; accessRole: AccountRole | null } | null;
+/** Prisma include for an employee's sign-in with what the guards below need. */
+const ACCOUNT = { include: { accessRole: { select: { id: true, name: true, systemKey: true, permissions: true, scope: true, branches: { select: { branchId: true } } } } } } as const;
 
 class BadRole extends Error {}
 
 /** The role picked in the form (null = the built-in Employee role). */
 async function resolveRole(accessRoleId: number | null): Promise<AssignRole> {
-  const select = { id: true, name: true, systemKey: true, scope: true, branches: { select: { branchId: true } } } as const;
+  const select = { id: true, name: true, systemKey: true, scope: true, permissions: true, branches: { select: { branchId: true } } } as const;
   const role = accessRoleId
     ? await prisma.accessRole.findUnique({ where: { id: accessRoleId }, select })
     : await prisma.accessRole.findUnique({ where: { systemKey: "EMPLOYEE" }, select });
@@ -81,6 +87,10 @@ function checkAssign(actor: SessionUser, role: AssignRole) {
   } else if (role.systemKey !== "EMPLOYEE" && !hasPermission(actor, "access.manage")) {
     throw new Forbidden("Only people who can manage access can give a role other than Employee.");
   }
+  if (role.systemKey !== "SUPER_ADMIN" && role.systemKey !== "EMPLOYEE") {
+    const grant = grantError(actor, cleanPermissions(role.permissions), role.scope);
+    if (grant) throw new Forbidden(grant);
+  }
   const branchError = branchAssignError(actor.isSuperAdmin ? null : actor.branchIds, { scope: role.scope, branchIds: role.branches.map((b) => b.branchId) });
   if (branchError) throw new Forbidden(branchError);
 }
@@ -94,12 +104,23 @@ function checkSuperAdminAccount(actor: SessionUser, user: Account) {
   if (user?.role === "SUPER_ADMIN" && !actor.isSuperAdmin) throw new Forbidden("Only a Super Admin can change a Super Admin's account.");
 }
 
-/** Reset password / remove: accounts with more than the Employee role need access.manage. */
+/**
+ * Reset password / remove / change sign-in: accounts with more than the Employee role need
+ * access.manage, and no more access than the actor has (permissions, reach, branches).
+ */
 function checkAccountAdmin(actor: SessionUser, user: Account, what: string) {
   checkSuperAdminAccount(actor, user);
-  if (user && privileged(user) && !hasPermission(actor, "access.manage")) {
+  if (!user || !privileged(user)) return;
+  if (!hasPermission(actor, "access.manage")) {
     throw new Forbidden(`Only people who can manage access can ${what} someone with the ${roleNameOf(user)} role.`);
   }
+  const rank = accountRankError(actor, {
+    isSuperAdmin: user.role === "SUPER_ADMIN",
+    permissions: cleanPermissions(user.accessRole?.permissions),
+    scope: user.accessRole?.scope ?? "SELF",
+    branchIds: user.accessRole?.branches.map((b) => b.branchId) ?? [],
+  });
+  if (rank) throw new Forbidden(rank);
 }
 
 /** Employees outside the actor's reach can't be seen or changed. Returns the reach (null = everyone). */
@@ -143,7 +164,7 @@ async function resolveBranches(v: EmployeeValues, actor: SessionUser, current: n
 }
 const isFailure = (r: unknown): r is Extract<EmployeeResult, { ok: false }> => typeof r === "object" && r !== null && "ok" in r && (r as { ok: boolean }).ok === false;
 
-const snapshot = (e: { fullName: string; phone: string | null; email: string | null; dateOfBirth: Date | null; joiningDate: Date; exitDate: Date | null; status: string; managerId: number | null; departmentId: number | null; designationId: number | null; reportRequired: boolean | null; branchId?: number | null }) => ({
+const snapshot = (e: { fullName: string; phone: string | null; email: string | null; dateOfBirth: Date | null; joiningDate: Date; exitDate: Date | null; status: string; managerId: number | null; departmentId: number | null; designationId: number | null; reportRequired: boolean | null; branchId?: number | null; remoteAllowedUntil?: Date | null }) => ({
   fullName: e.fullName,
   phone: e.phone,
   email: e.email,
@@ -156,6 +177,7 @@ const snapshot = (e: { fullName: string; phone: string | null; email: string | n
   designationId: e.designationId,
   branchId: e.branchId ?? null,
   reportRequired: e.reportRequired,
+  remoteAllowedUntil: e.remoteAllowedUntil ? dbToYmd(e.remoteAllowedUntil) : null,
 });
 
 export async function createEmployee(input: EmployeeInput): Promise<EmployeeResult> {
@@ -203,6 +225,7 @@ export async function createEmployee(input: EmployeeInput): Promise<EmployeeResu
           status: v.status,
           managerId: v.managerId,
           reportRequired: v.reportRequired === "YES" ? true : v.reportRequired === "NO" ? false : null,
+          remoteAllowedUntil: v.remoteAllowedUntil ? ymdToDb(v.remoteAllowedUntil) : null,
           departmentId,
           designationId,
           userId: user?.id ?? null,
@@ -240,7 +263,7 @@ export async function updateEmployee(id: number, input: EmployeeInput): Promise<
     const before = await prisma.employee.findFirst({
       where: { id, deletedAt: null },
       include: {
-        user: { include: { accessRole: { select: { id: true, name: true, systemKey: true } } } },
+        user: ACCOUNT,
         shifts: { orderBy: { effectiveFrom: "desc" } },
         punchBranches: { select: { branchId: true } },
       },
@@ -255,7 +278,12 @@ export async function updateEmployee(id: number, input: EmployeeInput): Promise<
     const role = v.login.enabled ? await resolveRole(v.login.accessRoleId) : null;
     const roleChanged = !!role && role.id !== currentRoleId;
     if (role && (roleChanged || !before.user?.isActive)) checkAssign(actor, role);
-    if (before.user && before.user.id === actor.id && (roleChanged || !v.login.enabled)) throw new Forbidden("You can't change your own role or turn off your own sign-in.");
+    // A new email lets "Forgot password" send the reset link elsewhere: treat it like a password reset.
+    const emailChanged = !!before.user && (v.email || null) !== (before.user.email ?? null);
+    // Letting an office-only person work from anywhere widens their access like a role change would.
+    const remoteChanged = (v.remoteAllowedUntil || null) !== (before.remoteAllowedUntil ? dbToYmd(before.remoteAllowedUntil) : null);
+    if (before.user && (emailChanged || roleChanged || remoteChanged || (before.user.isActive && !v.login.enabled))) checkAccountAdmin(actor, before.user, "change the sign-in of");
+    if (before.user && before.user.id === actor.id && (roleChanged || remoteChanged || !v.login.enabled)) throw new Forbidden("You can't change your own role, office rule or sign-in.");
     const beforeLogin = before.user ? (before.user.isActive ? roleNameOf(before.user) : "DISABLED") : null;
     const afterLogin = role ? role.name : before.user ? "DISABLED" : null;
     const refError = await validateRefs(v, id);
@@ -315,6 +343,7 @@ export async function updateEmployee(id: number, input: EmployeeInput): Promise<
           status: v.status,
           managerId: v.managerId,
           reportRequired: v.reportRequired === "YES" ? true : v.reportRequired === "NO" ? false : null,
+          remoteAllowedUntil: v.remoteAllowedUntil ? ymdToDb(v.remoteAllowedUntil) : null,
           departmentId,
           designationId,
           userId,
@@ -384,7 +413,7 @@ export async function deleteEmployee(id: number, reason: string): Promise<Employ
     await checkReach(actor, id);
     const parsedReason = z.string().trim().min(3, "Give a reason (at least 3 characters)").max(500).safeParse(reason);
     if (!parsedReason.success) return fail(parsedReason.error.issues[0]!.message, "reason");
-    const e = await prisma.employee.findFirst({ where: { id, deletedAt: null }, include: { user: { include: { accessRole: { select: { id: true, name: true, systemKey: true } } } } } });
+    const e = await prisma.employee.findFirst({ where: { id, deletedAt: null }, include: { user: ACCOUNT } });
     if (!e) return fail("This employee no longer exists.");
     checkAccountAdmin(actor, e.user, "remove");
     if (e.userId === actor.id) throw new Forbidden("You can't remove your own record.");
@@ -393,7 +422,7 @@ export async function deleteEmployee(id: number, reason: string): Promise<Employ
       await tx.employee.update({ where: { id }, data: { deletedAt: new Date() } });
       // Their reports move up to nobody; HR can reassign them.
       await tx.employee.updateMany({ where: { managerId: id }, data: { managerId: null } });
-      if (e.userId) await tx.user.update({ where: { id: e.userId }, data: { isActive: false } });
+      if (e.userId) await tx.user.update({ where: { id: e.userId }, data: { isActive: false, sessionVersion: { increment: 1 } } }); // old sessions stay dead if the account is turned back on
       await writeAudit({ actorId: actor.id, action: "DELETE", entity: "Employee", entityId: id, before: { code: e.code, fullName: e.fullName }, reason: parsedReason.data }, tx);
     });
     revalidatePath("/employees");
@@ -417,7 +446,7 @@ export async function restoreEmployee(id: number): Promise<EmployeeResult> {
     z.number().int().positive().parse(id);
     // Team-scoped managers can't see removed people, so restoring needs the full reach.
     if ((await scopeEmployeeIds(actor)) !== null) throw new Forbidden("Only people who can see the whole company can restore a removed employee.");
-    const e = await prisma.employee.findFirst({ where: { id, deletedAt: { not: null } }, include: { user: { include: { accessRole: { select: { id: true, name: true, systemKey: true } } } } } });
+    const e = await prisma.employee.findFirst({ where: { id, deletedAt: { not: null } }, include: { user: ACCOUNT } });
     if (!e) return fail("This employee isn't in the removed list any more.");
     checkAccountAdmin(actor, e.user, "restore");
 
@@ -520,14 +549,17 @@ export async function resetEmployeePassword(id: number): Promise<EmployeeResult>
     const actor = await actionUser("employees.manage");
     z.number().int().positive().parse(id);
     await checkReach(actor, id);
-    const e = await prisma.employee.findFirst({ where: { id, deletedAt: null }, include: { user: { include: { accessRole: { select: { id: true, name: true, systemKey: true } } } } } });
+    const e = await prisma.employee.findFirst({ where: { id, deletedAt: null }, include: { user: ACCOUNT } });
     if (!e?.user) return fail("This employee has no sign-in account.");
     checkAccountAdmin(actor, e.user, "reset the password of");
     const password = tempPassword();
     await prisma.user.update({
       where: { id: e.user.id },
-      data: { passwordHash: await bcrypt.hash(password, 10), mustChangePassword: true, failedLoginCount: 0, lockedUntil: null },
+      // Signs the person out everywhere (web and app), like every other password reset.
+      data: { passwordHash: await bcrypt.hash(password, 10), mustChangePassword: true, failedLoginCount: 0, lockedUntil: null, sessionVersion: { increment: 1 } },
     });
+    clearLoginBlocks(e.user);
+    await prisma.passwordResetToken.updateMany({ where: { userId: e.user.id, usedAt: null }, data: { usedAt: new Date() } });
     await writeAudit({ actorId: actor.id, action: "PASSWORD_RESET_BY_ADMIN", entity: "User", entityId: e.user.id });
     revalidatePath(`/employees/${id}`);
     return { ok: true, id, message: "Temporary password created", tempPassword: password };
@@ -554,9 +586,13 @@ export async function uploadEmployeePhoto(id: number, form: FormData): Promise<E
     const e = await prisma.employee.findFirst({ where: { id, deletedAt: null } });
     if (!e) return fail("This employee no longer exists.");
 
+    // The bytes must really be that kind of picture; the browser's file type can say anything.
+    const bytes = Buffer.from(await file.arrayBuffer());
+    if (!looksLikeImage(bytes, ext)) return fail("Use a JPG, PNG or WebP image.");
+
     const rel = `photos/${id}-${Date.now()}.${ext}`;
     await mkdir(path.join(STORAGE, "photos"), { recursive: true });
-    await writeFile(path.join(STORAGE, rel), Buffer.from(await file.arrayBuffer()));
+    await writeFile(path.join(STORAGE, rel), bytes);
     await prisma.employee.update({ where: { id }, data: { photoPath: rel } });
     if (e.photoPath) await unlink(path.join(STORAGE, e.photoPath)).catch(() => {});
     await writeAudit({ actorId: actor.id, action: "PHOTO", entity: "Employee", entityId: id, before: { photo: e.photoPath }, after: { photo: rel } });

@@ -1,12 +1,13 @@
-import bcrypt from "bcryptjs";
 import NextAuth, { CredentialsSignin } from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import type { Role } from "@prisma/client";
 import { accessOf, type Permission, type Scope } from "@/lib/access/permissions";
 import { loginSchema } from "@/lib/auth-schemas";
+import { clientIp } from "@/lib/client-ip";
 import { writeAudit } from "@/lib/audit";
+import { checkCredentials } from "@/lib/credentials";
+import { isAndroidPhoneBrowser } from "@/lib/phone-browser";
 import { prisma } from "@/lib/prisma";
-import { hitRateLimit, isRateLimited } from "@/lib/rate-limit";
 
 declare module "next-auth" {
   interface User {
@@ -57,14 +58,8 @@ declare module "@auth/core/jwt" {
 
 const SHORT_SESSION_MS = 12 * 60 * 60 * 1000;
 const LONG_SESSION_MS = 30 * 24 * 60 * 60 * 1000;
-const MAX_FAILED = 5;
-const LOCK_MS = 15 * 60 * 1000;
 /** How often the token re-reads role, access, active flag and session version from the database. */
 const REFRESH_MS = 60 * 1000;
-/** Failed sign-ins allowed per network address per window (on top of the per-account lockout). */
-const FAILED_PER_IP = 30;
-const IP_WINDOW_MS = 15 * 60 * 1000;
-const DUMMY_HASH = bcrypt.hashSync("not-a-real-password", 10);
 
 export class InvalidLogin extends CredentialsSignin {
   code = "invalid";
@@ -75,15 +70,23 @@ export class LockedLogin extends CredentialsSignin {
 export class RateLimited extends CredentialsSignin {
   code = "rate_limited";
 }
-
-
-/** Email (case-insensitive), a 10-digit Indian mobile (optional +91 / spaces), or a username. */
-function identifierWhere(identifier: string) {
-  if (identifier.includes("@")) return { email: identifier.toLowerCase() };
-  // Only digits, spaces, + and -: a phone number. Anything else is a username.
-  if (/^[\d\s+-]+$/.test(identifier)) return { phone: identifier.replace(/\D/g, "").replace(/^91(?=\d{10}$)/, "") };
-  return { username: identifier.toLowerCase() };
+/** The role must use the app on an Android phone (AccessRole.phoneWeb off). */
+export class PhoneBrowserBlocked extends CredentialsSignin {
+  code = "use_app";
 }
+
+
+/**
+ * After someone changes their own password, every session is cut by bumping sessionVersion, except
+ * the one that made the change: it may move to the new version once, within a minute. Server-side
+ * only (a client can't add entries), kept on globalThis so every bundle in the process shares it.
+ */
+const carryOver: Map<number, { sv: number; until: number }> = ((globalThis as { __svCarry?: Map<number, { sv: number; until: number }> }).__svCarry ??= new Map());
+
+export function keepThisSession(userId: number, newSessionVersion: number) {
+  carryOver.set(userId, { sv: newSessionVersion, until: Date.now() + 60_000 });
+}
+
 
 export const { handlers, auth, signIn, signOut, unstable_update } = NextAuth({
   session: { strategy: "jwt", maxAge: LONG_SESSION_MS / 1000 },
@@ -108,51 +111,14 @@ export const { handlers, auth, signIn, signOut, unstable_update } = NextAuth({
         if (!parsed.success) throw new InvalidLogin();
         const { identifier, password, remember } = parsed.data;
 
-        const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "local";
-        // Only failed attempts count, so a whole office signing in from one IP is never blocked.
-        const ipKey = `login-failed:${ip}`;
-        if (isRateLimited(ipKey, FAILED_PER_IP, IP_WINDOW_MS)) throw new RateLimited();
-
-        const user = await prisma.user.findFirst({ where: identifierWhere(identifier), include: { employee: true, accessRole: true } });
-        const now = new Date();
-        if (!user || !user.isActive) {
-          // Compare anyway so response time doesn't reveal whether the account exists.
-          await bcrypt.compare(password, DUMMY_HASH);
-          hitRateLimit(ipKey, FAILED_PER_IP, IP_WINDOW_MS);
-          // Every failed attempt is visible to the Super Admin in the activity log.
-          await writeAudit({
-            actorId: user?.id ?? null,
-            action: "LOGIN_FAILED",
-            entity: "User",
-            entityId: user?.id ?? null,
-            after: { identifier: identifier.slice(0, 100), reason: user ? "sign-in disabled" : "no such account" },
-            ip,
-          });
-          throw new InvalidLogin();
+        const check = await checkCredentials(identifier, password, clientIp(request.headers) ?? "local");
+        if (!check.ok) throw check.code === "locked" ? new LockedLogin() : check.code === "rate_limited" ? new RateLimited() : new InvalidLogin();
+        const { user } = check;
+        // Roles told to use the app on their phone can't sign in from an Android phone's browser.
+        if (user.accessRole && !user.accessRole.phoneWeb && isAndroidPhoneBrowser(request.headers)) {
+          await writeAudit({ actorId: user.id, action: "LOGIN_FAILED", entity: "User", entityId: user.id, after: { reason: "phone browser not allowed for this role: use the app" }, ip: clientIp(request.headers) ?? null });
+          throw new PhoneBrowserBlocked();
         }
-        if (user.lockedUntil && user.lockedUntil > now) {
-          await writeAudit({ actorId: user.id, action: "LOGIN_FAILED", entity: "User", entityId: user.id, after: { reason: "account locked" }, ip });
-          throw new LockedLogin();
-        }
-
-        if (!(await bcrypt.compare(password, user.passwordHash))) {
-          hitRateLimit(ipKey, FAILED_PER_IP, IP_WINDOW_MS);
-          const failed = user.failedLoginCount + 1;
-          const lock = failed >= MAX_FAILED;
-          await prisma.user.update({
-            where: { id: user.id },
-            data: { failedLoginCount: lock ? 0 : failed, lockedUntil: lock ? new Date(now.getTime() + LOCK_MS) : null },
-          });
-          if (lock) {
-            await writeAudit({ actorId: user.id, action: "LOCKED", entity: "User", entityId: user.id, ip });
-            throw new LockedLogin();
-          }
-          await writeAudit({ actorId: user.id, action: "LOGIN_FAILED", entity: "User", entityId: user.id, after: { reason: "wrong password", attempt: failed }, ip });
-          throw new InvalidLogin();
-        }
-
-        await prisma.user.update({ where: { id: user.id }, data: { failedLoginCount: 0, lockedUntil: null, lastLoginAt: now, lastSeenAt: now } });
-        await writeAudit({ actorId: user.id, action: "LOGIN", entity: "User", entityId: user.id, ip });
 
         return {
           id: String(user.id),
@@ -190,6 +156,11 @@ export const { handlers, auth, signIn, signOut, unstable_update } = NextAuth({
       // Pick up access changes, deactivation and "sign out everywhere" without waiting for a new sign-in.
       if (trigger === "update" || now - token.refreshedAt > REFRESH_MS) {
         const fresh = await prisma.user.findUnique({ where: { id: token.uid }, include: { employee: { select: { id: true, fullName: true } }, accessRole: true } });
+        const carry = trigger === "update" ? carryOver.get(token.uid) : undefined;
+        if (carry && fresh && carry.until > now && fresh.sessionVersion === carry.sv) {
+          carryOver.delete(token.uid);
+          token.sv = carry.sv;
+        }
         if (!fresh || !fresh.isActive || fresh.sessionVersion !== (token.sv ?? 0)) return null;
         const access = accessOf(fresh);
         token.isSuperAdmin = access.isSuperAdmin;

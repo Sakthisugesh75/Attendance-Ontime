@@ -22,6 +22,7 @@ import {
   ATTACHMENT_MAX_BYTES,
   checkLeaveBalance,
   checkPermission,
+  countLeaveDays,
   countWorkingDays,
   eachDate,
   findClash,
@@ -29,9 +30,11 @@ import {
   fmtNum,
   formatMinutes,
   minutesBetween,
+  offKindOf,
   REQUEST_TYPE_META,
   REQUEST_TYPES,
   requestSchema,
+  sandwichedDays,
   speakAbout,
   wfhOverCap,
   type RequestInput,
@@ -41,17 +44,19 @@ import { DrawerContent, drawerBody, drawerDescription, drawerFooter, drawerHeade
 
 const TAB_LABEL: Record<RequestTypeKey, string> = { LEAVE: "Leave", WFH: "WFH", PERMISSION: "Permission", ON_DUTY: "On duty", REGULARIZATION: "Regularize" };
 const TYPE_HINT: Record<RequestTypeKey, string> = {
-  LEAVE: "Paid leave comes out of your balance. Weekly offs and holidays aren't counted.",
+  LEAVE: "Paid leave comes out of your balance. Weekly offs and holidays usually aren't counted (some leave types count those between leave days).",
   WFH: "Working from home for one or more days.",
   PERMISSION: "Come in late or leave early for a short while.",
   ON_DUTY: "Working away from the office, e.g. a shoot at a client location.",
-  REGULARIZATION: "Fix a missed or wrong punch on a past day.",
+  REGULARIZATION: "Fix a missed or wrong punch, today or on a past day.",
 };
 
-function defaults(options: RequestFormOptions, type: RequestTypeKey = "LEAVE"): RequestInput {
+function defaults(options: RequestFormOptions, type: RequestTypeKey = "LEAVE", initialDate?: string): RequestInput {
   const year = options.today.slice(0, 4);
   const firstPaid = options.balances[year]?.find((b) => b.isPaid && b.available > 0) ?? options.balances[year]?.[0];
-  const date = type === "REGULARIZATION" ? addDays(options.today, -1) : options.today;
+  const fallback = type === "REGULARIZATION" ? addDays(options.today, -1) : options.today;
+  // A day from a reminder, if it's one the form allows (a punch fix is for a past day).
+  const date = initialDate && initialDate <= options.today ? initialDate : fallback;
   return { type, leaveTypeId: firstPaid?.leaveTypeId ?? null, fromDate: date, toDate: date, halfDay: "NONE", startTime: "", endTime: "", reason: "" };
 }
 
@@ -88,6 +93,7 @@ export function RequestSheet({
   onOpenChange,
   options: given,
   initialType,
+  initialDate,
   behalf,
 }: {
   open: boolean;
@@ -95,6 +101,7 @@ export function RequestSheet({
   /** The requester's figures; null in on-behalf mode until an employee is picked and loaded */
   options: RequestFormOptions | null;
   initialType?: RequestTypeKey;
+  initialDate?: string;
   behalf?: BehalfMode;
 }) {
   const router = useRouter();
@@ -110,7 +117,7 @@ export function RequestSheet({
   const fileRef = useRef<HTMLInputElement>(null);
   const activeTab = useRef<HTMLButtonElement>(null);
 
-  const form = useForm<RequestInput>({ resolver: zodResolver(requestSchema), defaultValues: defaults(options, initialType) });
+  const form = useForm<RequestInput>({ resolver: zodResolver(requestSchema), defaultValues: defaults(options, initialType, initialDate) });
   const { register, control, watch, setValue, getValues, formState } = form;
   const errors = formState.errors;
 
@@ -123,13 +130,13 @@ export function RequestSheet({
   });
   useEffect(() => {
     if (open) {
-      form.reset(defaults(resetOptions ?? optionsRef.current, initialType));
+      form.reset(defaults(resetOptions ?? optionsRef.current, initialType, initialDate));
       setFormError("");
       setFile(null);
       setFileError("");
       setApproveNow(true);
     }
-  }, [open, resetOptions, initialType, form]);
+  }, [open, resetOptions, initialType, initialDate, form]);
   const behalfMode = !!behalf;
   useEffect(() => {
     if (!behalfMode || !given) return;
@@ -171,7 +178,7 @@ export function RequestSheet({
   // ---- Live figures (the server recounts everything) ----
   const live = useMemo(() => {
     const isOff = (d: string) => d in options.offDates;
-    const out: { days?: number; excluded: { date: string; label: string }[]; error?: string; warning?: string; info?: string; balance?: { name: string; available: number; after: number; isPaid: boolean } } = { excluded: [] };
+    const out: { days?: number; excluded: { date: string; label: string }[]; sandwiched: { date: string; label: string }[]; error?: string; warning?: string; info?: string; balance?: { name: string; available: number; after: number; isPaid: boolean } } = { excluded: [], sandwiched: [] };
     if (!v.fromDate || (!single && toDate && toDate < v.fromDate)) return out;
     const range = eachDate(v.fromDate, toDate);
     out.excluded = range.filter(isOff).map((d) => ({ date: d, label: options.offDates[d]! }));
@@ -181,8 +188,15 @@ export function RequestSheet({
 
     const halfDay = type === "LEAVE" && oneDay && v.halfDay !== "NONE" ? v.halfDay : null;
     if (type === "LEAVE") {
-      out.days = countWorkingDays(v.fromDate, toDate, isOff, halfDay as "FIRST" | "SECOND" | null);
       const b = (options.balances[v.fromDate.slice(0, 4)] ?? []).find((x) => x.leaveTypeId === v.leaveTypeId);
+      // The type's sandwich rule counts weekly offs / holidays between leave days (the server recounts).
+      if (b) {
+        const kind = (d: string) => offKindOf(options.offDates[d]);
+        const counted = new Set(sandwichedDays(v.fromDate, toDate, kind, b.sandwich));
+        out.sandwiched = out.excluded.filter((x) => counted.has(x.date));
+        out.excluded = out.excluded.filter((x) => !counted.has(x.date));
+        out.days = countLeaveDays(v.fromDate, toDate, kind, halfDay as "FIRST" | "SECOND" | null, b.sandwich);
+      } else out.days = countWorkingDays(v.fromDate, toDate, isOff, halfDay as "FIRST" | "SECOND" | null);
       if (b) {
         out.balance = { name: b.name, available: b.available, after: b.available - out.days, isPaid: b.isPaid };
         out.error ??= checkLeaveBalance(out.days, b.available, b.isPaid) ?? undefined;
@@ -206,7 +220,7 @@ export function RequestSheet({
       }
       out.info = [out.info, `${used} of ${options.caps.permissionPerMonth} used in ${monthLabel(v.fromDate.slice(0, 7))}`].filter(Boolean).join(" · ");
     } else if (type === "REGULARIZATION") {
-      if (v.fromDate >= options.today) out.error ??= "Pick a past day. Use punch in/out for today.";
+      if (v.fromDate > options.today) out.error ??= "Pick today or a past day.";
       const p = options.punches[v.fromDate];
       out.info = p ? `Recorded: in ${p.in ?? "—"} · out ${p.out ?? "—"}` : "No punches recorded that day.";
       if (!v.startTime && v.endTime && !p?.in) out.error ??= "There's no punch-in on that day. Add the punch-in time too.";
@@ -365,7 +379,7 @@ export function RequestSheet({
                   id="fromDate"
                   type="date"
                   min={options.joiningDate}
-                  max={type === "REGULARIZATION" ? addDays(options.today, -1) : (options.exitDate ?? undefined)}
+                  max={type === "REGULARIZATION" ? options.today : (options.exitDate ?? undefined)}
                   aria-invalid={!!errors.fromDate}
                   {...register("fromDate")}
                 />
@@ -513,6 +527,12 @@ export function RequestSheet({
                     <p className="mt-1 text-caption text-ink-3 tabular-nums">
                       Not counted: {live.excluded.slice(0, 4).map((x) => `${formatDate(x.date).slice(0, 6)} (${x.label})`).join(", ")}
                       {live.excluded.length > 4 ? ` +${live.excluded.length - 4} more` : ""}
+                    </p>
+                  )}
+                  {live.sandwiched.length > 0 && (
+                    <p className="mt-1 text-caption text-ink-3 tabular-nums" data-testid="live-sandwiched">
+                      Counted as leave (between leave days): {live.sandwiched.slice(0, 4).map((x) => `${formatDate(x.date).slice(0, 6)} (${x.label})`).join(", ")}
+                      {live.sandwiched.length > 4 ? ` +${live.sandwiched.length - 4} more` : ""}
                     </p>
                   )}
                 </div>

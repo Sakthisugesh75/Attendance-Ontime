@@ -1,23 +1,25 @@
 import { NextResponse } from "next/server";
 import { canAny, type Permission } from "@/lib/access/permissions";
 import { auth } from "@/lib/auth";
+import { isAndroidPhoneBrowser } from "@/lib/phone-browser";
 import { prisma } from "@/lib/prisma";
 
 const PUBLIC = ["/login", "/forgot-password", "/reset-password"];
-/** Open to everyone, signed in or not, with no redirect (the app download page). */
-const OPEN = ["/app"];
+/** Open to everyone, signed in or not, with no redirect (the app download page and its direct download link). */
+const OPEN = ["/app", "/app/download", "/privacy"];
 /**
  * Pages that need a permission. Uses the permissions mirrored in the session token (refreshed
  * every minute), so it only avoids a flash: every page, action and route checks again on the server.
  */
 const PERMISSION_PAGES: { prefix: string; perms: Permission[] }[] = [
-  { prefix: "/settings", perms: ["settings.manage"] },
+  { prefix: "/settings", perms: ["settings.manage", "mobile.manage"] },
   { prefix: "/audit-log", perms: ["audit.view"] },
   { prefix: "/access", perms: ["access.manage"] },
   { prefix: "/employees", perms: ["employees.view"] },
   { prefix: "/import", perms: ["import.run"] },
   { prefix: "/muster", perms: ["attendance.view"] },
   { prefix: "/reports", perms: ["reports.view"] },
+  { prefix: "/payroll", perms: ["payroll.manage"] },
 ];
 
 /**
@@ -29,6 +31,12 @@ const PERMISSION_PAGES: { prefix: string; perms: Permission[] }[] = [
 async function sessionStillValid(id: string, sessionVersion: number | undefined): Promise<boolean> {
   const row = await prisma.user.findUnique({ where: { id: Number(id) }, select: { isActive: true, sessionVersion: true } });
   return !!row && row.isActive && row.sessionVersion === (sessionVersion ?? 0);
+}
+
+/** The signed-in person's role says: on a phone, use the app (AccessRole.phoneWeb off). */
+async function phoneBlocked(id: string): Promise<boolean> {
+  const row = await prisma.user.findUnique({ where: { id: Number(id) }, select: { accessRole: { select: { phoneWeb: true } } } });
+  return row?.accessRole?.phoneWeb === false;
 }
 
 export default auth(async (req) => {
@@ -43,6 +51,10 @@ export default auth(async (req) => {
     if (pathname !== "/") url.searchParams.set("next", pathname + search);
     return NextResponse.redirect(url);
   }
+
+  // Roles that must use the app on an Android phone: every page of the website goes to /app, which
+  // explains it, offers the app and a way to sign out. Only phone browsers pay for this query.
+  if (isAndroidPhoneBrowser(req.headers) && (await phoneBlocked(user.id))) return NextResponse.redirect(new URL("/app?blocked=phone", req.nextUrl));
 
   // A revoked session may still use the sign-in pages (checked first so no redirect can loop).
   if (isPublic && !(await sessionStillValid(user.id, user.sessionVersion))) return NextResponse.next();

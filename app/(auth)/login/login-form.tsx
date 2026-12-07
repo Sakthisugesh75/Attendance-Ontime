@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { login } from "@/lib/actions/auth";
 import { loginSchema, type LoginInput } from "@/lib/auth-schemas";
+import { safeNextPath } from "@/lib/safe-next";
 
 export function LoginForm({ next }: { next: string }) {
   const [error, setError] = useState("");
@@ -28,7 +29,7 @@ export function LoginForm({ next }: { next: string }) {
         return;
       }
       // Full navigation so the new session cookie is used everywhere.
-      window.location.assign(next);
+      window.location.assign(safeNextPath(next));
     }),
   );
 

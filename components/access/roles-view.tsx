@@ -1,6 +1,6 @@
 "use client";
 
-import { CircleAlert, Loader2, Lock, MoreHorizontal, Pencil, Plus, ShieldCheck, Trash2, Users, NotebookPen } from "lucide-react";
+import { CircleAlert, Loader2, Lock, MoreHorizontal, Pencil, Plus, ShieldCheck, Smartphone, Trash2, Users, Building2, NotebookPen } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
@@ -144,6 +144,21 @@ export function RolesView({
                   <NotebookPen aria-hidden className="size-3.5 text-ink-3" />
                   {r.dailyReports ? "Writes daily reports" : "No daily reports"}
                 </p>
+                {r.officeOnly && (
+                  <p className="flex items-center gap-2 border-t border-line px-4 py-2.5 text-caption text-ink-2" data-testid="role-office-only">
+                    <Building2 aria-hidden className="size-3.5 text-ink-3" />
+                    Office only
+                  </p>
+                )}
+                {!r.phoneWeb && (
+                  <p className="flex items-center gap-2 border-t border-line px-4 py-2.5 text-caption text-ink-2" data-testid="role-phone-app-only">
+                    <Smartphone aria-hidden className="size-3.5 text-ink-3" />
+                    App only on phones
+                    <Link href="/settings?tab=mobile-app" className="ml-auto text-ink-3 underline-offset-2 hover:text-ink hover:underline">
+                      Change
+                    </Link>
+                  </p>
+                )}
 
                 <div className="mt-auto border-t border-line p-2">
                   <Button variant="ghost" className="w-full justify-center" onClick={() => open(r)}>

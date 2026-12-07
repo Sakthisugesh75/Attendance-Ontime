@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, Ban, CircleAlert, KeyRound, Loader2, LogOut, MoreHorizontal, ShieldCheck, Unlock, UserCheck } from "lucide-react";
+import { Activity, Ban, CircleAlert, KeyRound, Loader2, LogOut, MoreHorizontal, ShieldCheck, Smartphone, Unlock, UserCheck } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
@@ -19,7 +19,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { changeUserRole, resetUserPassword, setUserActive, signOutEverywhere, unlockUser, type AccessResult } from "@/lib/actions/access";
+import { changeUserRole, resetUserPassword, resetUserPhone, setUserActive, signOutEverywhere, unlockUser, type AccessResult } from "@/lib/actions/access";
 import type { RoleOption } from "@/lib/access/queries";
 import { userActionError, type SignInStatus, type UserOp } from "@/lib/validations/access";
 
@@ -30,6 +30,8 @@ export interface ActionTarget {
   isActive: boolean;
   status: SignInStatus;
   roleId: number | null;
+  /** Phones signed in to the mobile app */
+  phones?: string[];
 }
 
 export interface ActionActor {
@@ -37,7 +39,7 @@ export interface ActionActor {
   isSuperAdmin: boolean;
 }
 
-type Confirm = "disable" | "enable" | "unlock" | "reset" | "signout";
+type Confirm = "disable" | "enable" | "unlock" | "reset" | "signout" | "phone";
 
 /**
  * Why `op` is unavailable in the UI, or null. Mirrors the server rules; the actions re-check
@@ -48,6 +50,12 @@ export function blockedReason(actor: ActionActor, target: ActionTarget, op: User
 }
 
 const COPY: Record<Confirm, { title: (n: string) => string; body: string; cta: string; destructive: boolean }> = {
+  phone: {
+    title: (n) => `Reset ${n}'s phone?`,
+    body: "The app signs out on their current phone, so they can sign in on a new one. Use this when someone changes or loses their phone. Their password and website sign-in stay the same.",
+    cta: "Reset phone",
+    destructive: true,
+  },
   disable: {
     title: (n) => `Disable sign-in for ${n}?`,
     body: "They are signed out on every device straight away and can't sign in until you enable them again. Their attendance history stays.",
@@ -102,6 +110,7 @@ export function UserActions({
       if (c === "disable" || c === "enable") res = await setUserActive(user.id, c === "enable");
       else if (c === "unlock") res = await unlockUser(user.id);
       else if (c === "reset") res = await resetUserPassword(user.id);
+      else if (c === "phone") res = await resetUserPhone(user.id);
       else res = await signOutEverywhere(user.id);
       if (!res.ok) return setError(res.error);
       setConfirm(null);
@@ -138,6 +147,11 @@ export function UserActions({
       <DropdownMenuItem disabled={!can("signout") || !user.isActive} onSelect={() => setConfirm("signout")}>
         <LogOut /> Sign out everywhere
       </DropdownMenuItem>
+      {!!user.phones?.length && (
+        <DropdownMenuItem disabled={!can("phone")} onSelect={() => setConfirm("phone")}>
+          <Smartphone /> Reset phone
+        </DropdownMenuItem>
+      )}
       {showActivityLink && (
         <>
           <DropdownMenuSeparator />

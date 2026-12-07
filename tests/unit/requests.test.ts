@@ -6,15 +6,18 @@ import {
   checkPermission,
   checkRegularization,
   clashes,
+  countLeaveDays,
   countWorkingDays,
   findClash,
   fmtDays,
   normalizeRequest,
   regularizedPunches,
+  sandwichedDays,
   requestSchema,
   sniffAttachment,
   spanDays,
   wfhOverCap,
+  type OffKind,
   type RequestInput,
 } from "@/lib/validations/requests";
 
@@ -24,6 +27,39 @@ const holidays = new Set(["2026-11-08", "2026-12-25"]);
 const isOff = (d: string) => holidays.has(d) || isWeeklyOff(rules, d, null);
 
 const base: RequestInput = { type: "LEAVE", leaveTypeId: 1, fromDate: "2026-11-10", toDate: "2026-11-11", halfDay: "NONE", startTime: "", endTime: "", reason: "Family function" };
+
+const kind = (d: string): OffKind => (holidays.has(d) ? "holiday" : isWeeklyOff(rules, d, null) ? "weekly" : null);
+const OFF = { weeklyOffs: false, holidays: false };
+const BOTH = { weeklyOffs: true, holidays: true };
+
+describe("sandwich rule (days off between leave days)", () => {
+  it("doesn't count days off unless the leave type says so", () => {
+    // Fri 13 Nov – Mon 16 Nov: Sat 14 (2nd Saturday) and Sun 15 are off.
+    expect(countLeaveDays("2026-11-13", "2026-11-16", kind, null, OFF)).toBe(2);
+    expect(sandwichedDays("2026-11-13", "2026-11-16", kind, OFF)).toEqual([]);
+  });
+  it("counts weekly offs between two leave days when switched on", () => {
+    expect(sandwichedDays("2026-11-13", "2026-11-16", kind, { weeklyOffs: true, holidays: false })).toEqual(["2026-11-14", "2026-11-15"]);
+    expect(countLeaveDays("2026-11-13", "2026-11-16", kind, null, { weeklyOffs: true, holidays: false })).toBe(4);
+  });
+  it("counts holidays and weekly offs separately", () => {
+    // Thu 24 – Mon 28 Dec: Fri 25 Christmas, Sat 26 4th Saturday, Sun 27.
+    expect(countLeaveDays("2026-12-24", "2026-12-28", kind, null, { weeklyOffs: false, holidays: true })).toBe(3);
+    expect(countLeaveDays("2026-12-24", "2026-12-28", kind, null, { weeklyOffs: true, holidays: false })).toBe(4);
+    expect(countLeaveDays("2026-12-24", "2026-12-28", kind, null, BOTH)).toBe(5);
+  });
+  it("never counts days off at the start or end of a leave", () => {
+    // Sat 14 – Mon 16 Nov: the weekend is before the only leave day.
+    expect(countLeaveDays("2026-11-14", "2026-11-16", kind, null, BOTH)).toBe(1);
+    // Fri 13 – Sun 15 Nov: the weekend is after it.
+    expect(countLeaveDays("2026-11-13", "2026-11-15", kind, null, BOTH)).toBe(1);
+    // All days off: nothing to count.
+    expect(countLeaveDays("2026-11-14", "2026-11-15", kind, null, BOTH)).toBe(0);
+  });
+  it("leaves a one-day and half-day leave alone", () => {
+    expect(countLeaveDays("2026-11-13", "2026-11-13", kind, "FIRST", BOTH)).toBe(0.5);
+  });
+});
 
 describe("working-day counting", () => {
   it("counts Mon–Fri and skips Sundays and 2nd/4th Saturdays", () => {

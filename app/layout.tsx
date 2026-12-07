@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Outfit } from "next/font/google";
 import { AppUpdate } from "@/components/layout/app-update";
+import { DeviceProbe } from "@/components/layout/device-probe";
 import { NativeBridge } from "@/components/layout/native-bridge";
 import { ServiceWorker } from "@/components/layout/service-worker";
 import { ThemeProvider } from "@/components/layout/theme-provider";
@@ -40,6 +41,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         </ThemeProvider>
         <ServiceWorker />
         <NativeBridge />
+        <DeviceProbe />
       </body>
     </html>
   );

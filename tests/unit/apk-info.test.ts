@@ -121,6 +121,14 @@ describe("readApk", () => {
     });
   });
 
+  it("reads the native app's site address (assets/app.config)", () => {
+    const native = zip({
+      "AndroidManifest.xml": manifest({ pkg: APP_ID, code: 4, name: "1.1.0", debuggable: false }),
+      "assets/app.config": Buffer.from(JSON.stringify({ name: "Attendance Desk", extra: { apiUrl: "https://hr.example.org" } })),
+    });
+    expect(readApk(native)).toMatchObject({ versionCode: 4, versionName: "1.1.0", serverUrl: "https://hr.example.org" });
+  });
+
   it("spots a debug build", () => {
     expect(readApk(apk({ debuggable: true })).debuggable).toBe(true);
   });
@@ -148,5 +156,12 @@ describe("apkProblem", () => {
     ["a quick tunnel", { ...ok, serverUrl: "https://random-words.trycloudflare.com/dashboard" }],
   ])("refuses %s", (_label, input) => {
     expect(apkProblem(input)).toMatch(/./);
+  });
+
+  it("accepts a local preview build only when the site itself runs locally", () => {
+    const local = { ...ok, serverUrl: "http://localhost:6005" };
+    expect(apkProblem(local, { allowLocal: true })).toBeNull();
+    expect(apkProblem({ ...local, debuggable: true }, { allowLocal: true })).toMatch(/debug/);
+    expect(apkProblem({ ...ok, serverUrl: "https://192.168.1.19:6001" }, { allowLocal: true })).toMatch(/./);
   });
 });

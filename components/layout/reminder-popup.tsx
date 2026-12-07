@@ -1,12 +1,16 @@
 "use client";
 
 import { BellRing, Clock3, Megaphone, NotebookPen, X } from "lucide-react";
+import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
+import { LIVE_NOTIFY_EVENT } from "./live-updates";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { dismissPopup, openPopup, pendingPopups, type PendingPopups } from "@/lib/actions/popups";
-import { formatDate } from "@/lib/time";
+import { dismissPopup, openPopup, pendingPopups, type Nudge, type PendingPopups } from "@/lib/actions/popups";
+import { nudgeView } from "@/lib/nudge-copy";
+import { istDate } from "@/lib/time";
 import { Button } from "@/components/ui/button";
+import { Illustration } from "@/components/ui/illustration";
 import { cn } from "@/lib/utils";
 
 /** Fired by the punch card after a punch, so the report nudge can show straight after punch-out. */
@@ -14,24 +18,22 @@ export const PUNCH_EVENT = "attendance:punched";
 
 const POLL_MS = 2 * 60_000;
 const SNOOZE_MIN = 30;
-/** The built-in report nudge has no notification row; its snooze lives in this browser. */
-const reportKey = (date: string) => `report-reminder:${date}`;
+/** Built-in nudges have no notification row; their snooze lives in this browser, per kind and day. */
+const nudgeKey = (n: Nudge) => `nudge:${n.kind}:${n.date}`;
 
-type Item =
-  | { kind: "notice"; id: number; title: string; body: string; link: string | null; when: string }
-  | { kind: "report"; date: string; punchedOut: boolean };
+type Item = { kind: "notice"; id: number; title: string; body: string; link: string | null; when: string } | { kind: "nudge"; nudge: Nudge };
 
-function reportMuted(date: string) {
+function nudgeMuted(n: Nudge) {
   try {
-    const v = localStorage.getItem(reportKey(date));
+    const v = localStorage.getItem(nudgeKey(n));
     return v === "off" || (!!v && Number(v) > Date.now());
   } catch {
     return false;
   }
 }
-function muteReport(date: string, until: number | "off") {
+function muteNudge(n: Nudge, until: number | "off") {
   try {
-    localStorage.setItem(reportKey(date), String(until));
+    localStorage.setItem(nudgeKey(n), String(until));
   } catch {
     // Private mode: it simply shows again on the next check.
   }
@@ -59,8 +61,12 @@ export function ReminderPopup() {
       return; // offline or signed out: try again on the next tick
     }
     const next: Item[] = data.notices.map((n) => ({ kind: "notice" as const, ...n }));
+    // An HR reminder about reports already says it: skip the built-in report nudges then.
     const reportNoticePending = data.notices.some((n) => n.link?.startsWith("/daily-reports"));
-    if (data.report && !reportNoticePending && !reportMuted(data.report.date)) next.push({ kind: "report", ...data.report });
+    for (const nudge of data.nudges) {
+      if (reportNoticePending && (nudge.kind === "report" || nudge.kind === "missed-report")) continue;
+      if (!nudgeMuted(nudge)) next.push({ kind: "nudge", nudge });
+    }
     setItems(next);
   }, []);
 
@@ -71,10 +77,12 @@ export function ReminderPopup() {
     const onPunch = () => setTimeout(check, 800);
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener(PUNCH_EVENT, onPunch);
+    window.addEventListener(LIVE_NOTIFY_EVENT, check);
     return () => {
       clearInterval(id);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener(PUNCH_EVENT, onPunch);
+      window.removeEventListener(LIVE_NOTIFY_EVENT, check);
     };
   }, [check]);
   useEffect(() => {
@@ -82,9 +90,13 @@ export function ReminderPopup() {
   }, [pathname, check]);
 
   const item = items[0];
+  const nudge = item?.kind === "nudge" ? nudgeView(item.nudge, istDate()) : null;
   // Never interrupt the page the pop-up points to (they're already there), or a password change.
-  const target = item?.kind === "report" ? "/daily-reports" : item?.link?.split("?")[0];
-  const quiet = pathname.startsWith("/change-password") || (!!target && pathname.startsWith(target));
+  // The punch-out nudge points at the home page, where people mostly are: it shows there anyway.
+  const target = nudge ? (nudge.href && nudge.href !== "/dashboard" ? nudge.href.split("?")[0] : null) : item?.kind === "notice" ? item.link?.split("?")[0] : null;
+  // "Not punched in" stays off the home page: the punch card there already says it.
+  const quiet =
+    pathname.startsWith("/change-password") || (!!target && pathname.startsWith(target)) || (item?.kind === "nudge" && item.nudge.kind === "not-in" && pathname.startsWith("/dashboard"));
   const open = !!item && !quiet;
   const drop = () => setItems((list) => list.slice(1));
 
@@ -92,10 +104,12 @@ export function ReminderPopup() {
     if (!item) return;
     drop();
     start(async () => {
-      if (item.kind === "report") {
-        if (what === "later") muteReport(item.date, Date.now() + SNOOZE_MIN * 60_000);
-        if (what === "dismiss") muteReport(item.date, "off");
-        if (what === "open") router.push("/daily-reports?view=mine");
+      if (item.kind === "nudge") {
+        const v = nudgeView(item.nudge, istDate());
+        // Dismiss ends it for the day. Open or Later only snooze it: once the report is sent or the
+        // fix is asked for, the server stops sending it anyway. The late nudge shows once a day.
+        muteNudge(item.nudge, what !== "dismiss" && v.snooze ? Date.now() + SNOOZE_MIN * 60_000 : "off");
+        if (what === "open" && v.href) router.push(v.href);
         return;
       }
       if (what === "open") {
@@ -107,18 +121,11 @@ export function ReminderPopup() {
     });
   };
 
-  const view =
-    item?.kind === "report"
-      ? {
-          icon: NotebookPen,
-          eyebrow: `Daily report · ${formatDate(item.date)}`,
-          title: "Send today's report",
-          body: item.punchedOut
-            ? "You've punched out. Before you go, note what you worked on, tomorrow's plan and anything blocking you. It takes a minute."
-            : "Your shift is over. Note what you worked on, tomorrow's plan and anything blocking you. It takes a minute.",
-          cta: "Write report now",
-        }
-      : item?.link?.startsWith("/announcements")
+  const view = nudge
+    ? { icon: NotebookPen, ...nudge }
+    : item?.kind !== "notice"
+      ? null
+      : item.link?.startsWith("/announcements")
         ? {
             icon: Megaphone,
             eyebrow: `${item.title.startsWith("Updated:") ? "Announcement updated" : "New announcement"} · ${item.when}`,
@@ -161,10 +168,14 @@ export function ReminderPopup() {
             >
               <X className="size-4" />
             </button>
-            <span aria-hidden className="relative grid size-12 place-items-center rounded-full bg-sunken text-ink-2">
-              <view.icon className="size-6 origin-top animate-[ring_1.6s_ease-in-out_2]" />
-              <span className="absolute top-0 right-0 size-3 rounded-full bg-danger ring-2 ring-raised" />
-            </span>
+            {nudge ? (
+              <Illustration name={nudge.art} size={72} float />
+            ) : (
+              <span aria-hidden className="relative grid size-12 place-items-center rounded-full bg-sunken text-ink-2">
+                <view.icon className="size-6 origin-top animate-[ring_1.6s_ease-in-out_2]" />
+                <span className="absolute top-0 right-0 size-3 rounded-full bg-danger ring-2 ring-raised" />
+              </span>
+            )}
             <p className="mt-4 text-caption text-ink-3 tabular-nums">{view.eyebrow}</p>
             <DialogTitle className="mt-1 pr-8 text-title-3 text-ink">{view.title}</DialogTitle>
           </div>
@@ -175,10 +186,19 @@ export function ReminderPopup() {
               <Button ref={primary} type="button" size="lg" disabled={busy} aria-busy={busy} onClick={() => act("open")} className="w-full md:h-11">
                 {view.cta}
               </Button>
-              <div className="grid grid-cols-2 gap-2">
-                <Button type="button" variant="outline" disabled={busy} onClick={() => act("later")} className="h-11">
-                  <Clock3 /> In {SNOOZE_MIN} min
+              {nudge?.alt && (
+                <Button asChild variant="outline" className="h-11 w-full">
+                  <Link href={nudge.alt.href} onClick={() => act("dismiss")}>
+                    {nudge.alt.label}
+                  </Link>
                 </Button>
+              )}
+              <div className={cn("grid gap-2", !nudge || nudge.snooze ? "grid-cols-2" : "grid-cols-1")}>
+                {(!nudge || nudge.snooze) && (
+                  <Button type="button" variant="outline" disabled={busy} onClick={() => act("later")} className="h-11">
+                    <Clock3 /> In {SNOOZE_MIN} min
+                  </Button>
+                )}
                 <Button type="button" variant="ghost" disabled={busy} onClick={() => act("dismiss")} className="h-11">
                   Dismiss
                 </Button>

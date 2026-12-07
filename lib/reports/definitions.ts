@@ -41,9 +41,10 @@ function monthlySummary(list: EmployeeDays[]): ReportTable {
     ],
     rows: list.map(({ employee, days }) => {
       const t = musterTotals(days);
-      const ins = days.filter((d) => counted(d) && d.inMin !== null && !d.holiday && !d.weeklyOff).map((d) => d.inMin!);
       const expected = days.filter((d) => counted(d) && d.status !== "HOLIDAY" && d.status !== "WEEKLY_OFF");
       const attended = expected.filter((d) => ["PRESENT", "LATE", "HALF_DAY", "WFH", "ON_DUTY", "PERMISSION", "MISSING_PUNCH_OUT"].includes(d.status!));
+      // Average punch-in over the days actually worked: a punch on a day that later became leave doesn't count.
+      const ins = attended.filter((d) => d.inMin !== null && !d.holiday && !d.weeklyOff).map((d) => d.inMin!);
       return {
         ...emp(employee),
         present: t.present,

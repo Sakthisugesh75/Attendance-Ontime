@@ -132,7 +132,7 @@ describe("command palette", () => {
   it("matches labels first, then keywords", () => {
     expect(filterPalette(pages, "Muster")[0]!.href).toBe("/muster");
     expect(filterPalette(pages, "roll")[0]!.href).toBe("/muster");
-    expect(filterPalette(pages, "payroll").map((p) => p.href)).toEqual(["/reports"]);
+    expect(filterPalette(pages, "payroll").map((p) => p.href)).toEqual(["/payroll", "/reports"]);
     expect(filterPalette(pages, "audit")[0]!.href).toBe("/audit-log");
     // "who" is a keyword of the audit log only
     expect(filterPalette(pages, "who").map((p) => p.href)).toEqual(["/audit-log"]);

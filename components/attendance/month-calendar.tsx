@@ -1,7 +1,10 @@
 "use client";
 
 import type { AttendanceStatus } from "@prisma/client";
+import { Wrench } from "lucide-react";
+import Link from "next/link";
 import { useState } from "react";
+import { Button } from "@/components/ui/button";
 import type { CalendarDay } from "@/lib/attendance/dashboard";
 import { STATUS_META } from "@/lib/status";
 import { formatDate, formatDuration, monthLabel, WEEKDAYS, weekdayOf } from "@/lib/time";
@@ -16,7 +19,11 @@ const FUTURE_SHOWN: (AttendanceStatus | null)[] = ["LEAVE", "WFH", "ON_DUTY", "H
 const HATCH = "bg-[repeating-linear-gradient(135deg,var(--ad-border)_0_1px,transparent_1px_6px)]";
 
 /** Employee self-view month (DESIGN.md §4.3): 7 columns, tinted cells with letter codes, tap a day for details. */
-export function MonthCalendar({ month, days, title = "This month" }: { month: string; days: CalendarDay[]; title?: string }) {
+/** Past days that a punch fix can put right. */
+const FIXABLE = new Set<AttendanceStatus>(["MISSING_PUNCH_OUT", "ABSENT", "LATE", "HALF_DAY"]);
+
+/** `canFix`: the calendar is the viewer's own, so offer "Fix this day" on a fixable past day. */
+export function MonthCalendar({ month, days, title = "This month", canFix = false }: { month: string; days: CalendarDay[]; title?: string; canFix?: boolean }) {
   const lead = days.length ? (weekdayOf(days[0]!.date) + 6) % 7 : 0;
   const present = new Set(days.map((d) => d.status).filter(Boolean));
   const [selected, setSelected] = useState<string | null>(() => days.find((d) => d.isToday)?.date ?? null);
@@ -96,6 +103,13 @@ export function MonthCalendar({ month, days, title = "This month" }: { month: st
                 <StatusChip status={sel.status} label={sel.holiday && sel.status === "HOLIDAY" ? sel.holiday : undefined} />
               ) : (
                 <span className="text-m-caption text-ink-3 sm:text-caption">{sel.isFuture ? "Upcoming" : "No record"}</span>
+              )}
+              {canFix && !sel.isToday && !sel.isFuture && sel.status && FIXABLE.has(sel.status) && (
+                <Button asChild variant="outline" size="sm" className="w-full max-md:h-11 sm:w-auto">
+                  <Link href={`/requests?new=REGULARIZATION&date=${sel.date}`}>
+                    <Wrench /> Fix this day
+                  </Link>
+                </Button>
               )}
             </div>
           ) : (

@@ -170,6 +170,42 @@ export function countWorkingDays(from: string, to: string, isOff: (ymd: string) 
   return halfDay && from === to ? working * 0.5 : working;
 }
 
+/** What kind of day off a date is for someone: a weekly off, a holiday, or neither (null). */
+export type OffKind = "weekly" | "holiday" | null;
+
+/** A leave type's sandwich rule: which days off between two leave days count as leave. */
+export interface SandwichRule {
+  weeklyOffs: boolean;
+  holidays: boolean;
+}
+
+export const NO_SANDWICH: SandwichRule = { weeklyOffs: false, holidays: false };
+
+/**
+ * Days off inside one leave that count as leave under the sandwich rule: a weekly off or holiday
+ * (of a kind the rule names) with a working day of the same leave both before and after it.
+ * Days off at either end never count (leave from Saturday to Monday is one day), and a one-day
+ * leave has nothing in between.
+ */
+export function sandwichedDays(from: string, to: string, offKind: (ymd: string) => OffKind, rule: SandwichRule): string[] {
+  if (!rule.weeklyOffs && !rule.holidays) return [];
+  if (!from || !to || to <= from) return [];
+  const dates = eachDate(from, to);
+  const kinds = dates.map(offKind);
+  const first = kinds.findIndex((k) => k === null);
+  const last = kinds.findLastIndex((k) => k === null);
+  if (first < 0) return [];
+  return dates.filter((_, i) => i > first && i < last && (kinds[i] === "weekly" ? rule.weeklyOffs : kinds[i] === "holiday" ? rule.holidays : false));
+}
+
+/** Leave days a request takes: working days (a half day = 0.5) plus days off counted by the sandwich rule. */
+export function countLeaveDays(from: string, to: string, offKind: (ymd: string) => OffKind, halfDay: "FIRST" | "SECOND" | null, rule: SandwichRule): number {
+  return countWorkingDays(from, to, (d) => offKind(d) !== null, halfDay) + sandwichedDays(from, to, offKind, rule).length;
+}
+
+/** The label offDays() gives a date -> its kind ("Weekly off" or a holiday's name). */
+export const offKindOf = (label: string | undefined): OffKind => (label === undefined ? null : label === "Weekly off" ? "weekly" : "holiday");
+
 export interface BalanceFigures {
   allotted: number;
   carriedForward: number;

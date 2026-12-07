@@ -46,6 +46,8 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
   ]);
 
   const openNew = sp.new !== undefined && hasEmployee ? ((REQUEST_TYPES as readonly string[]).includes(sp.new) ? (sp.new as RequestTypeKey) : "LEAVE") : null;
+  // ?date=YYYY-MM-DD (from a reminder): the day the new request starts on.
+  const openDate = openNew && sp.date && /^d{4}-d{2}-d{2}$/.test(sp.date) ? sp.date : undefined;
   const initialId = Number(sp.id);
   // ?record=<employeeId> (from an employee profile): "Record for employee" opens with them picked.
   const recordId = Number(sp.record);
@@ -56,6 +58,7 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
       view={view}
       showTabs={manager && hasEmployee}
       openNew={openNew}
+      openDate={openDate}
       recordFor={recordFor}
       mine={options ? { options, balances: balances ?? [], rows: rows ?? [], year } : null}
       approvals={

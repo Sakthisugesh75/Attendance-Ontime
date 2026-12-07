@@ -11,12 +11,14 @@ export interface Mail {
 let transport: nodemailer.Transporter | null = null;
 
 /**
- * Sends an email over SMTP. Without SMTP_HOST (development) the message is printed to the
- * server log instead, so flows like password reset still work locally.
+ * Sends an email over SMTP. Without SMTP_HOST in development the message is printed to the
+ * server log instead, so flows like password reset still work locally. In production the body is
+ * never logged (it can hold a reset link): the mail is dropped with a warning.
  */
 export async function sendMail(mail: Mail): Promise<void> {
   if (!process.env.SMTP_HOST) {
-    console.info(`[mail] to=${mail.to} subject="${mail.subject}"\n${mail.text}`);
+    if (process.env.NODE_ENV === "production") console.warn(`[mail] not sent, SMTP_HOST is not set: subject="${mail.subject}"`);
+    else console.info(`[mail] to=${mail.to} subject="${mail.subject}"\n${mail.text}`);
     return;
   }
   transport ??= nodemailer.createTransport({

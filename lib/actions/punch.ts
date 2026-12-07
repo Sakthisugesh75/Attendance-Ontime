@@ -3,10 +3,11 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { revalidatePath } from "next/cache";
-import { writeAudit } from "@/lib/audit";
-import { checkOffice, type OfficeCheck } from "@/lib/branch-rules";
+import { requestIp, writeAudit } from "@/lib/audit";
+import { placeAt, type OfficePlace } from "@/lib/branch-rules";
 import { punchOffices } from "@/lib/branches";
 import { recomputeDay } from "@/lib/attendance/service";
+import { recordOfficeSighting } from "@/lib/office-sightings";
 import { prisma } from "@/lib/prisma";
 import { actionUser, Forbidden } from "@/lib/session";
 import { getSetting } from "@/lib/settings";
@@ -46,6 +47,7 @@ async function punch(kind: "IN" | "OUT", raw: PunchInput): Promise<ActionResult>
     const employee = await prisma.employee.findUnique({ where: { id: user.employeeId } });
     if (!employee || employee.deletedAt || employee.status === "EXITED") return fail("Your employee record is not active.");
     if (today < employee.joiningDate.toISOString().slice(0, 10)) return fail("You can punch in from your joining date.");
+    if (employee.exitDate && today > employee.exitDate.toISOString().slice(0, 10)) return fail("Your last working day has passed, so punches can't be recorded. Talk to HR if that's wrong.");
 
     const existing = await prisma.attendanceRecord.findUnique({ where: { employeeId_date: { employeeId: employee.id, date: ymdToDb(today) } } });
     if (kind === "IN" && existing?.punchInAt) return fail("You have already punched in today.");
@@ -54,16 +56,21 @@ async function punch(kind: "IN" | "OUT", raw: PunchInput): Promise<ActionResult>
 
     // Location check: inside a branch office the person may punch at (their own branch, plus any
     // extra ones HR allowed). Required unless an approved WFH / on-duty covers today.
+    // Being on an office's network (its Wi-Fi's public address) counts as being at that office.
     const geofence = await getSetting("geofence");
     const { allowed } = await punchOffices(employee.id);
-    const located = location ? checkOffice(location, allowed) : null;
-    const tooFar = (c: Extract<OfficeCheck, { ok: false }>) =>
-      fail(`You are about ${formatMeters(c.distance)} from ${c.nearest.name}. Punch from within ${c.nearest.radiusMeters} m of ${allowed.length > 1 ? "one of your branch offices" : "the office"}.`);
+    const ip = await requestIp();
+    const located = placeAt(ip, location, allowed);
+    const notHere = (c: Extract<OfficePlace, { ok: false }>) =>
+      c.reason === "far"
+        ? fail(`You are about ${formatMeters(c.distance)} from ${c.nearest.name}. Punch from within ${c.nearest.radiusMeters} m of ${allowed.length > 1 ? "one of your branch offices" : "the office"}, or connect to the office Wi-Fi.`)
+        : c.reason === "network-only"
+          ? fail("Connect to the office Wi-Fi to punch.")
+          : fail("Allow location access, or connect to the office Wi-Fi, to punch from the office.");
     if (arrival && !geofence.enabled) return fail("Arrival punch needs the location check switched on in Settings → Punching.");
     if (arrival) {
       // No WFH / on-duty bypass: the point of an arrival punch is that you are at the office.
-      if (!location || !located) return fail("Allow location access to punch from the office.");
-      if (!located.ok) return tooFar(located);
+      if (!located.ok) return notHere(located);
     } else if (geofence.enabled) {
       const remote = await prisma.attendanceRequest.count({
         where: {
@@ -74,17 +81,15 @@ async function punch(kind: "IN" | "OUT", raw: PunchInput): Promise<ActionResult>
           toDate: { gte: ymdToDb(today) },
         },
       });
-      if (!remote) {
-        if (!location || !located) return fail("Allow location access to punch from the office.");
-        if (!located.ok) return tooFar(located);
-      }
+      if (!remote && !located.ok) return notHere(located);
     }
     // The branch office the punch was made at (also recorded when the check is off, if they're at one).
-    const branchId = located?.ok ? (located.branch?.id ?? null) : null;
+    const branchId = located.ok ? (located.branch?.id ?? null) : null;
 
     const { selfieRequired } = await getSetting("punch");
-    // Arrival punches skip the selfie (the phone may be locked); they are recorded with source ARRIVAL so HR can tell.
-    if (selfieRequired && !selfie && !arrival) return fail("Take a selfie to punch.");
+    // Every punch needs the selfie when it's switched on, arrival punches too: "arrival" comes from the
+    // browser, so letting it skip the selfie let anyone skip it.
+    if (selfieRequired && !selfie) return fail(arrival ? "A selfie is needed to punch. Open the punch card to punch in." : "Take a selfie to punch.");
     const selfiePath = selfie ? await saveSelfie(employee.id, today, kind, selfie) : null;
 
     const geo = location ? { lat: location.lat, lng: location.lng, acc: Math.round(location.accuracy) } : null;
@@ -102,7 +107,10 @@ async function punch(kind: "IN" | "OUT", raw: PunchInput): Promise<ActionResult>
       : await prisma.attendanceRecord.create({ data: { employeeId: employee.id, date: ymdToDb(today), source: arrival ? "ARRIVAL" : "WEB", ...data } });
 
     await recomputeDay(employee.id, today);
-    await writeAudit({ actorId: user.id, action: kind === "IN" ? "PUNCH_IN" : "PUNCH_OUT", entity: "AttendanceRecord", entityId: record.id, after: { at: now.toISOString(), location: geo, ...(branchId && { branch: located?.ok ? located.branch?.name : null }), ...(arrival ? { via: "arrival notification" } : {}) } });
+    await writeAudit({ actorId: user.id, action: kind === "IN" ? "PUNCH_IN" : "PUNCH_OUT", entity: "AttendanceRecord", entityId: record.id, after: { at: now.toISOString(), location: geo, ...(branchId && located.ok && { branch: located.branch?.name, how: located.via === "network" ? "office network" : "location" }), ...(arrival ? { via: "arrival notification" } : parsed.data.via === "app" ? { via: "mobile app" } : {}) } });
+
+    // GPS put them inside the office: note the network they came from (keeps the office Wi-Fi list current).
+    if (located.ok && located.via === "gps" && located.branch) await recordOfficeSighting({ branchId: located.branch.id, employeeId: employee.id, ip });
 
     revalidatePath("/dashboard");
     revalidatePath("/attendance");

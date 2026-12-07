@@ -2,6 +2,8 @@ import "server-only";
 import type { z } from "zod";
 import { approvalFlowsSchema, DEFAULT_APPROVAL_FLOWS } from "@/lib/approval-flow";
 import { prisma } from "@/lib/prisma";
+import { DEFAULT_PAYROLL_SETTINGS, payrollSettingsSchema } from "@/lib/validations/payroll";
+import { DEFAULT_STATUTORY, statutorySchema } from "@/lib/validations/payroll-statutory";
 import { capsSchema, companySchema, exportFormatSchema, geofenceSchema, punchSchema, wfhHoursSchema } from "@/lib/validations/settings";
 
 /**
@@ -18,6 +20,10 @@ export const settingSchemas = {
   approvals: approvalFlowsSchema,
   /** Working hours on WFH days (Settings → Policies) */
   wfhHours: wfhHoursSchema,
+  /** How pay is worked out (Payroll → Setup) */
+  payroll: payrollSettingsSchema,
+  /** Government payroll rules: PF, ESI, professional tax, LWF, TDS, bonus, gratuity (Payroll → Setup) */
+  statutory: statutorySchema,
 } as const;
 
 export type SettingKey = keyof typeof settingSchemas;
@@ -32,6 +38,8 @@ export const settingDefaults: { [K in SettingKey]: SettingValue<K> } = {
   exportFormat: { showLogo: true, showAddress: true, headerNote: "", footerNote: "", signatures: [], pdfOrientation: "landscape", hiddenColumns: {} },
   approvals: DEFAULT_APPROVAL_FLOWS,
   wfhHours: { enabled: false, start: "10:00", end: "19:00", requirePunch: true },
+  payroll: DEFAULT_PAYROLL_SETTINGS,
+  statutory: DEFAULT_STATUTORY,
 };
 
 export async function getSetting<K extends SettingKey>(key: K): Promise<SettingValue<K>> {

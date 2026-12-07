@@ -5,7 +5,8 @@ import { UsersView } from "@/components/access/users-view";
 import { PageHeader } from "@/components/layout/page-header";
 import { activityOverview, listAccessUsers, listRoles, roleOptions } from "@/lib/access/queries";
 import { branchOptions } from "@/lib/branches";
-import { requirePermission } from "@/lib/session";
+import { prisma } from "@/lib/prisma";
+import { requirePermission, scopeEmployeeIds } from "@/lib/session";
 import { parseAccessParams } from "@/lib/validations/access";
 
 export const metadata = { title: "Access & roles" };
@@ -14,6 +15,8 @@ export default async function AccessPage({ searchParams }: { searchParams: Promi
   const me = await requirePermission("access.manage");
   const params = parseAccessParams(await searchParams);
   const actor = { id: me.id, isSuperAdmin: me.isSuperAdmin, permissions: me.permissions, scope: me.scope };
+  // Team / branch-limited people see only the accounts of the people they reach.
+  const reach = await scopeEmployeeIds(me);
 
   return (
     <div className="space-y-6">
@@ -24,13 +27,13 @@ export default async function AccessPage({ searchParams }: { searchParams: Promi
       />
       <AccessTabs active={params.tab} />
       {params.tab === "roles" && <RolesView roles={await listRoles()} actor={actor} branches={await branchOptions()} actorBranchIds={me.isSuperAdmin ? null : me.branchIds} />}
-      {params.tab === "users" && <UsersTab params={params} actor={actor} />}
-      {params.tab === "activity" && <ActivityOverviewView data={await activityOverview()} />}
+      {params.tab === "users" && <UsersTab params={params} actor={actor} reach={reach} />}
+      {params.tab === "activity" && <ActivityOverviewView data={await activityOverview(reach && (await prisma.user.findMany({ where: { employee: { id: { in: reach } } }, select: { id: true } })).map((u) => u.id))} />}
     </div>
   );
 }
 
-async function UsersTab({ params, actor }: { params: ReturnType<typeof parseAccessParams>; actor: { id: number; isSuperAdmin: boolean } }) {
-  const [list, roles] = await Promise.all([listAccessUsers(params), roleOptions()]);
+async function UsersTab({ params, actor, reach }: { params: ReturnType<typeof parseAccessParams>; actor: { id: number; isSuperAdmin: boolean }; reach: number[] | null }) {
+  const [list, roles] = await Promise.all([listAccessUsers(params, reach), roleOptions()]);
   return <UsersView list={list} roles={roles} params={params} actor={actor} />;
 }

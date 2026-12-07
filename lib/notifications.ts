@@ -3,12 +3,15 @@ import { permissionHolders, recipientsForMany } from "@/lib/access/recipients";
 import { renderEmail } from "@/lib/email-template";
 import { sendMail } from "@/lib/mailer";
 import { prisma } from "@/lib/prisma";
+import { publish } from "@/lib/live-signal";
+import { sendPush } from "@/lib/push";
 import { getSetting } from "@/lib/settings";
 import { formatDate } from "@/lib/time";
 
 /**
- * Notification service. Every message goes to the in-app bell and, when the user has an
- * email, by branded HTML email (with a plain-text part). Add channels (e.g. WhatsApp) by
+ * Notification service. Every message goes to the in-app bell (updated live on open screens), to
+ * the person's phone as a push notification when the app is set up for it, and, when the user has
+ * an email, by branded HTML email (with a plain-text part). Add channels (e.g. WhatsApp) by
  * extending `deliver`.
  */
 export interface Message {
@@ -17,6 +20,8 @@ export interface Message {
   link?: string;
   /** Also show it as a pop-up in the app (reminders) */
   popup?: boolean;
+  /** In-app bell only, no email (e.g. a bulk change that touches many people) */
+  bellOnly?: boolean;
 }
 
 export async function notifyUsers(userIds: number[], message: Message) {
@@ -25,6 +30,10 @@ export async function notifyUsers(userIds: number[], message: Message) {
   // Column limits: never let a long list of names fail the insert.
   const row = { title: message.title.slice(0, 200), body: message.body.slice(0, 1000), link: message.link?.slice(0, 255), popup: !!message.popup };
   await prisma.notification.createMany({ data: ids.map((userId) => ({ userId, ...row })) });
+  // Open screens update their bell now; phones get a push notification (lib/push.ts).
+  publish("notify", { userIds: ids });
+  void sendPush(ids, message).catch((e) => console.error("[push]", e));
+  if (message.bellOnly) return;
   const users = await prisma.user.findMany({ where: { id: { in: ids }, isActive: true, email: { not: null } }, select: { email: true } });
   if (!users.length) return;
   const company = (await getSetting("company")).name;
@@ -58,8 +67,8 @@ export async function notifyMissingPunchOut(ymd: string, employeeIds: number[]) 
     if (e.userId) {
       await notifyUsers([e.userId], {
         title: `Missing punch-out on ${when}`,
-        body: "You punched in but didn't punch out. Raise a regularization request so HR can fix the day.",
-        link: "/attendance",
+        body: "You punched in but didn't punch out, so the day can't count yet. Ask for a punch fix and say when you left.",
+        link: `/requests?new=REGULARIZATION&date=${ymd}`,
       });
     }
   }

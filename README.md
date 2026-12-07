@@ -89,25 +89,51 @@ Weekly offs are dated rules (`WeeklyOffRule`), so changing the Saturday policy n
 - **Geofence** (setting `geofence`): when enabled, a punch must be within the radius of the office (plus up to 100 m of GPS accuracy). An approved WFH or on-duty for the day skips the check.
 - **Selfie** (setting `punch.selfieRequired`): front-camera photo, downscaled to 480 px on the phone, stored under `storage/selfies/`.
 
+## Office-only access
+
+- A role can be marked **Office only** (Access → Roles). Its people get the role's access only while the app places them at one of their branch offices (the same offices and radius as punching). It needs the location check on in Settings → Punching.
+- Away from the office they keep the self-service parts: their own attendance, requests (leave, WFH, punch fixes), daily reports and profile. A banner explains why and offers **Check again** and **Ask for WFH**.
+- The app re-checks the location every few minutes while it's open; a check at the office lasts 15 minutes. Arriving and leaving are written to the activity log.
+- Never restricted: Super Admins, anyone with approved WFH or on duty today, branches without a location, and people HR allows "from anywhere until" a date on their employee record.
+- The location comes from the device, so this keeps honest people honest; it is not proof.
+
+### Office Wi-Fi
+
+- A branch can list its office network's public addresses (Settings → Branches → **Office Wi-Fi**, one per line): an IPv4 address or range (`203.0.113.0/29`), or an IPv6 network (`2001:db8:1:2::/64`). With IPv6 every computer has its own, changing address, so the office is matched by its /64. **Add this network** fills in the network you're on now (IPv4 as is, IPv6 as its /64); it isn't offered on localhost or a private network.
+- **Keeping it current:** a punch that GPS places inside an office records the network it came from (per branch, person and day, kept 7 days). When 2 or more people show the same unlisted network, admins with Company settings get a bell notification and the branch shows it with **Add** / **Ignore**. Nothing is added automatically.
+- A request from one of them counts as at that office: punching needs no GPS, and office-only roles get full access with no background location check. This is how desktops and laptops punch. Phones off the Wi-Fi keep using their location.
+- A branch with addresses but no location can only be reached on its Wi-Fi.
+- It needs a fixed (static) public address from the office's internet provider, and the right `TRUSTED_PROXY_HOPS` (the address is read from `X-Forwarded-For`). The office address is never sent to employees' browsers.
+- Punch audit entries record whether the office was recognised by its network or by location.
+
 ## Scheduled jobs
 
 | Route | When (IST) | UTC cron | What |
 |---|---|---|---|
 | `GET /api/cron/daily-summary` | 10:30 AM daily | `0 5 * * *` | Finds everyone expected today who hasn't punched in (holidays, weekly offs and approved leave / WFH / on duty are excluded) and sends HR and the Super Admin one bell notification + email with the names. Sends nothing when everyone is in. Returns `{ date, expected, punchedIn, notPunchedIn[], notified }` |
-| `GET /api/cron/close-day` | 11:59 PM daily | `29 18 * * *` | Stores the final status for everyone employed that day (absent / holiday / weekly off). Flags open punches as **MISSING_PUNCH_OUT** and notifies the employee and HR (bell + email). `?date=YYYY-MM-DD` re-runs a past day |
+| `GET /api/cron/celebrations` | 9:00 AM daily | `30 3 * * *` | Birthday and work-anniversary wishes |
+| `GET /api/cron/report-reminder` | 6:30 PM daily | `0 13 * * *` | Reminds people expected to send today's daily report who haven't yet |
+| `GET /api/cron/close-day` | 11:59 PM daily | `29 18 * * *` | Stores the final status for everyone employed that day (absent / holiday / weekly off). Flags open punches as **MISSING_PUNCH_OUT** and notifies the employee (with a link to the punch-fix form) and HR. Also finishes exits: people whose last working day has passed become **Exited** and their sign-in is turned off. `?date=YYYY-MM-DD` re-runs a past day |
+| `GET /api/cron/backup` | 2:30 AM daily | `0 21 * * *` | Database backup |
 
 Every call needs `Authorization: Bearer $CRON_SECRET`; without it the routes answer `401`. Emails use the branded HTML template in `lib/email-template.ts` (company name from Settings) with a plain-text part. Without `SMTP_HOST` they are printed to the server log.
 
-- **Vercel:** `vercel.json` schedules both. Vercel sends the `CRON_SECRET` automatically.
+- **Vercel:** `vercel.json` schedules all five. Vercel sends the `CRON_SECRET` automatically.
 - **Linux server** (clock in UTC), `crontab -e`:
   ```
+  30 3 * * *  curl -fsS -H "Authorization: Bearer $CRON_SECRET" https://your-host/api/cron/celebrations
   0 5 * * *   curl -fsS -H "Authorization: Bearer $CRON_SECRET" https://your-host/api/cron/daily-summary
+  0 13 * * *  curl -fsS -H "Authorization: Bearer $CRON_SECRET" https://your-host/api/cron/report-reminder
   29 18 * * * curl -fsS -H "Authorization: Bearer $CRON_SECRET" https://your-host/api/cron/close-day
+  0 21 * * *  curl -fsS -H "Authorization: Bearer $CRON_SECRET" https://your-host/api/cron/backup
   ```
 - **Windows (WAMP):** Task Scheduler, from an elevated Command Prompt (times are the PC's local time, IST). `curl.exe` ships with Windows 10+:
   ```bat
+  schtasks /Create /SC DAILY /ST 09:00 /TN "Attendance celebrations" /TR "curl.exe -fsS -H \"Authorization: Bearer <secret>\" http://localhost:6001/api/cron/celebrations"
   schtasks /Create /SC DAILY /ST 10:30 /TN "Attendance daily summary" /TR "curl.exe -fsS -H \"Authorization: Bearer <secret>\" http://localhost:6001/api/cron/daily-summary"
+  schtasks /Create /SC DAILY /ST 18:30 /TN "Attendance report reminder" /TR "curl.exe -fsS -H \"Authorization: Bearer <secret>\" http://localhost:6001/api/cron/report-reminder"
   schtasks /Create /SC DAILY /ST 23:59 /TN "Attendance close day" /TR "curl.exe -fsS -H \"Authorization: Bearer <secret>\" http://localhost:6001/api/cron/close-day"
+  schtasks /Create /SC DAILY /ST 02:30 /TN "Attendance backup" /TR "curl.exe -fsS -H \"Authorization: Bearer <secret>\" http://localhost:6001/api/cron/backup"
   ```
   Run one now with `schtasks /Run /TN "Attendance daily summary"`; remove with `schtasks /Delete /TN "<name>" /F`.
 
@@ -123,7 +149,13 @@ The PC must stay on with both windows open. Before going public, make sure no ac
 
 ## Mobile app (Android + iOS)
 
-`mobile/` holds the native app (Capacitor). It opens the deployed site with native location, camera, haptics, downloads through the share sheet and an offline page. Web deploys update it automatically. See [mobile/README.md](mobile/README.md) to build it.
+### Native app (`native-app/`)
+
+The fully native Android app (Expo / React Native) for the Play Store. It signs in with the same accounts, works on one phone per employee (HR resets it from Access & roles), and punches with slide, fingerprint, location and selfie. It uses the JSON API under `/api/mobile/v1` (`app/api/mobile/v1/`, tokens in `lib/mobile/`), which runs the website's own actions, so every permission and office rule applies. Build and Play Store steps: [native-app/README.md](native-app/README.md). Public privacy policy: `/privacy`.
+
+### Capacitor shell (`mobile/`)
+
+`mobile/` holds the earlier app shell (Capacitor). It opens the deployed site with native location, camera, haptics, downloads through the share sheet and an offline page. Web deploys update it automatically. See [mobile/README.md](mobile/README.md) to build it.
 
 ### Browser install (PWA, fallback)
 

@@ -34,11 +34,14 @@ export function BottomNav({ access }: { access: NavAccess }) {
   const allowed = new Set(navFor(NAV, access).map((i) => i.href));
   const tabs = DOCK.filter((t) => allowed.has(t.href)).slice(0, 4);
   // Icon-only circles in a floating glass dock; the name stays for screen readers and tests.
+  const isActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
+  // A page that isn't in the dock (Settings, Muster roll…) lights up "More", where it lives.
+  const elsewhere = !tabs.some((t) => isActive(t.href));
   const item = "relative grid size-12 place-items-center rounded-full border transition-colors duration-[120ms] outline-none focus-visible:shadow-[var(--ad-focus)]";
   return (
     <nav aria-label="Main" className="glass fixed inset-x-3 bottom-[max(0.75rem,var(--inset-bottom))] z-30 flex h-[62px] items-center justify-between rounded-full px-[7px] md:hidden">
       {tabs.map((t) => {
-        const active = pathname === t.href || pathname.startsWith(`${t.href}/`);
+        const active = isActive(t.href);
         return (
           <Link key={t.href} href={t.href} aria-current={active ? "page" : undefined} className={cn(item, active ? "border-transparent bg-brand text-on-brand shadow-brand" : "border-line bg-glass text-ink-2 hover:text-ink")}>
             <t.icon aria-hidden className="size-5" strokeWidth={active ? 2.1 : 1.75} />
@@ -46,8 +49,8 @@ export function BottomNav({ access }: { access: NavAccess }) {
           </Link>
         );
       })}
-      <button type="button" onClick={() => setOpenMobile(true)} className={cn(item, "border-line bg-glass text-ink-2 hover:text-ink")}>
-        <Menu aria-hidden className="size-5" strokeWidth={1.75} />
+      <button type="button" onClick={() => setOpenMobile(true)} className={cn(item, elsewhere ? "border-transparent bg-brand text-on-brand shadow-brand" : "border-line bg-glass text-ink-2 hover:text-ink")}>
+        <Menu aria-hidden className="size-5" strokeWidth={elsewhere ? 2.1 : 1.75} />
         <span className="sr-only">More</span>
       </button>
     </nav>

@@ -1,4 +1,6 @@
 import "server-only";
+import { actionLabel, changesText, entityLabel } from "@/components/audit/audit-readable";
+import { isLocalAddress } from "@/lib/office-network";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { addDays, formatDate, formatTime, istDate, istMidnight } from "@/lib/time";
@@ -119,8 +121,21 @@ export async function auditFilterOptions() {
   };
 }
 
-/** Rows for the CSV export (newest first, capped). */
-export async function exportAudit(p: AuditParams, limit = 20_000) {
+/** Readable columns for the export (newest first, capped): the same order as the screen. */
+export const AUDIT_EXPORT_COLUMNS = [
+  { header: "Time (IST)", width: 21 },
+  { header: "Who", width: 22 },
+  { header: "Email", width: 26 },
+  { header: "What happened", width: 24 },
+  { header: "Record", width: 22 },
+  { header: "What changed", width: 60 },
+  { header: "Reason", width: 28 },
+  { header: "IP address", width: 24 },
+  { header: "Entry", width: 8 },
+] as const;
+
+/** Rows for the export, in AUDIT_EXPORT_COLUMNS order. */
+export async function exportAudit(p: AuditParams, limit = 20_000): Promise<string[][]> {
   const logs = await prisma.auditLog.findMany({
     where: auditWhere(p),
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -129,8 +144,16 @@ export async function exportAudit(p: AuditParams, limit = 20_000) {
   });
   return logs.map((l) => {
     const a = actorLabel(l.actor);
-    return [l.id, auditTime(l.createdAt), a.name, l.actor?.email ?? "", l.action, l.entity, l.entityId ?? "", l.reason ?? "", l.ip ?? "", l.before ?? "", l.after ?? ""];
+    return [
+      auditTime(l.createdAt),
+      a.name,
+      l.actor?.email ?? "",
+      actionLabel(l.action),
+      `${entityLabel(l.entity)}${l.entityId ? ` #${l.entityId}` : ""}`,
+      changesText(l.before, l.after),
+      l.reason ?? "",
+      l.ip ? (isLocalAddress(l.ip) ? `${l.ip} (same computer or network)` : l.ip) : "",
+      String(l.id),
+    ];
   });
 }
-
-export const AUDIT_CSV_HEADER = ["ID", "Time (IST)", "Actor", "Actor email", "Action", "Entity", "Entity ID", "Reason", "IP", "Before (JSON)", "After (JSON)"];

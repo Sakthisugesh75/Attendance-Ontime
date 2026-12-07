@@ -7,7 +7,7 @@ import { z } from "zod";
 import { recomputeRange } from "@/lib/attendance/service";
 import { writeAudit } from "@/lib/audit";
 import { prisma } from "@/lib/prisma";
-import { actionUser, Forbidden } from "@/lib/session";
+import { actionUser, Forbidden, type SessionUser } from "@/lib/session";
 import { dbToYmd, formatDate, ymdToDb } from "@/lib/time";
 import { holidayDates, holidaySchema, newHolidaySchema, type HolidayInput, type NewHolidayInput } from "@/lib/validations/holidays";
 
@@ -28,6 +28,17 @@ async function validBranchIds(ids: number[]): Promise<number[]> {
   if (!ids.length) return [];
   const rows = await prisma.branch.findMany({ where: { id: { in: [...new Set(ids)] } }, select: { id: true } });
   return rows.map((r) => r.id).sort((a, b) => a - b);
+}
+
+/**
+ * Branch-limited people can only add, change or remove holidays of their own branches. A holiday
+ * for every branch (no branches picked) reaches beyond them, so it is not theirs to set.
+ */
+function checkBranches(actor: SessionUser, branchIds: number[]) {
+  if (actor.isSuperAdmin || !actor.branchIds) return;
+  if (!branchIds.length || branchIds.some((id) => !actor.branchIds!.includes(id))) {
+    throw new Forbidden("You can only set holidays for your own branches. Pick them under Branches, or ask someone who looks after every branch.");
+  }
 }
 
 /** Re-stores the day for everyone employed on it (holiday vs absent / weekly off). Future days are skipped. */
@@ -76,6 +87,7 @@ export async function createHoliday(input: NewHolidayInput): Promise<HolidayResu
     const v = parsed.data;
     const dates = holidayDates(v.date, v.toDate);
     const branchIds = await validBranchIds(v.branchIds);
+    checkBranches(actor, branchIds);
     const taken = await holidaysOn(dates);
     // A day is taken when a holiday there already covers one of these branches.
     const takenOn = new Map<string, string>();
@@ -118,7 +130,9 @@ export async function updateHoliday(id: number, input: HolidayInput): Promise<Ho
     const v = parsed.data;
     const before = await prisma.holiday.findUnique({ where: { id }, include: { branches: { select: { branchId: true } } } });
     if (!before) return fail("This holiday no longer exists.");
+    checkBranches(actor, before.branches.map((b) => b.branchId));
     const branchIds = await validBranchIds(v.branchIds);
+    checkBranches(actor, branchIds);
     const clash = holidayClash(await holidaysOn([v.date]), { id, date: v.date, name: v.name, branchIds });
     if (clash) return fail(`${formatDate(v.date)} is already ${clash.name}${clash.branchIds.length ? " for some of these branches" : ""}.`, "date");
 
@@ -145,6 +159,7 @@ export async function deleteHoliday(id: number): Promise<HolidayResult> {
     z.number().int().positive().parse(id);
     const before = await prisma.holiday.findUnique({ where: { id }, include: { branches: { select: { branchId: true } } } });
     if (!before) return fail("This holiday no longer exists.");
+    checkBranches(actor, before.branches.map((b) => b.branchId));
     await prisma.$transaction(async (tx) => {
       // Remove its branch links first: not every MySQL install enforces the cascade.
       await tx.holidayBranch.deleteMany({ where: { holidayId: id } });

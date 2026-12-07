@@ -4,6 +4,7 @@
  * branch-limited role narrows someone's reach.
  */
 import { distanceMeters } from "@/lib/attendance/geo";
+import { officeOnNetwork } from "@/lib/office-network";
 
 // ---- Holidays --------------------------------------------------------------------------------
 
@@ -51,6 +52,8 @@ export interface BranchOffice {
   lat: number | null;
   lng: number | null;
   radiusMeters: number;
+  /** Office network addresses (see lib/office-network.ts); empty = none */
+  officeIps?: string;
 }
 
 export type OfficeCheck =
@@ -73,6 +76,32 @@ export function checkOffice(location: { lat: number; lng: number; accuracy: numb
   const inside = ranked.find((r) => r.d <= r.b.radiusMeters + slack);
   if (inside) return { ok: true, branch: inside.b, distance: Math.round(inside.d) };
   return { ok: false, nearest: ranked[0]!.b, distance: Math.round(ranked[0]!.d) };
+}
+
+export type OfficePlace =
+  /** At an office: on its network, inside its GPS radius, or there's nothing set up to check against */
+  | { ok: true; branch: BranchOffice | null; via: "network" | "gps" | "none"; distance: number | null }
+  /** No location given, and not on an office network */
+  | { ok: false; reason: "no-location" }
+  /** Their offices can only be recognised by network, and this request isn't on it */
+  | { ok: false; reason: "network-only" }
+  | { ok: false; reason: "far"; nearest: BranchOffice; distance: number };
+
+/**
+ * Is this request at one of the allowed offices? The office network wins first (desktops and
+ * laptops have no GPS), then the device's location. A branch with only a network list can't be
+ * reached by GPS, so a phone off its Wi-Fi isn't let through just because no pin is set.
+ */
+export function placeAt(ip: string | null | undefined, location: { lat: number; lng: number; accuracy: number } | null | undefined, allowed: BranchOffice[]): OfficePlace {
+  const net = officeOnNetwork(ip, allowed);
+  if (net) return { ok: true, branch: net, via: "network", distance: null };
+  const hasGps = allowed.some((b) => b.lat !== null && b.lng !== null);
+  const hasNet = allowed.some((b) => !!b.officeIps?.trim());
+  if (!hasGps && !hasNet) return { ok: true, branch: null, via: "none", distance: null };
+  if (!hasGps) return { ok: false, reason: "network-only" };
+  if (!location) return { ok: false, reason: "no-location" };
+  const c = checkOffice(location, allowed);
+  return c.ok ? { ok: true, branch: c.branch, via: "gps", distance: c.distance } : { ok: false, reason: "far", nearest: c.nearest, distance: c.distance };
 }
 
 // ---- Access ----------------------------------------------------------------------------------

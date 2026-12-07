@@ -4,6 +4,7 @@ import { Prisma, type Branch } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { writeAudit } from "@/lib/audit";
+import { parseEntry, tidyEntries } from "@/lib/office-network";
 import { prisma } from "@/lib/prisma";
 import { actionUser, Forbidden } from "@/lib/session";
 import { branchSchema, type BranchInput } from "@/lib/validations/branches";
@@ -12,7 +13,7 @@ export type BranchResult = { ok: true; message: string } | { ok: false; error: s
 
 const fail = (error: string, field?: string): BranchResult => ({ ok: false, error, field });
 
-const snapshot = (b: Branch) => ({ name: b.name, code: b.code, address: b.address, lat: b.lat, lng: b.lng, radiusMeters: b.radiusMeters, isMain: b.isMain, active: b.active });
+const snapshot = (b: Branch) => ({ name: b.name, code: b.code, address: b.address, lat: b.lat, lng: b.lng, radiusMeters: b.radiusMeters, state: b.state, officeIps: b.officeIps, ignoredIps: b.ignoredIps, isMain: b.isMain, active: b.active });
 
 function revalidate() {
   revalidatePath("/settings");
@@ -35,7 +36,7 @@ async function guarded(name: string, run: () => Promise<BranchResult>): Promise<
   }
 }
 
-const data = (v: z.output<typeof branchSchema>) => ({ name: v.name, code: v.code || null, address: v.address, lat: v.lat, lng: v.lng, radiusMeters: v.radiusMeters });
+const data = (v: z.output<typeof branchSchema>) => ({ name: v.name, code: v.code || null, address: v.address, lat: v.lat, lng: v.lng, radiusMeters: v.radiusMeters, state: v.state, officeIps: v.officeIps });
 
 /** Adds a branch. The first branch ever added becomes the main one. */
 export async function createBranch(input: BranchInput): Promise<BranchResult> {
@@ -155,5 +156,30 @@ export async function deleteBranch(id: number): Promise<BranchResult> {
     });
     revalidate();
     return { ok: true, message: `${b.name} deleted` };
+  });
+}
+
+/**
+ * Settings → Branches suggestion ("New office network seen"): add it to the branch's office Wi-Fi
+ * list, or ignore it so it stops being suggested.
+ */
+export async function decideOfficeNetwork(id: number, network: string, decision: "add" | "ignore"): Promise<BranchResult> {
+  return guarded("decideOfficeNetwork", async () => {
+    const actor = await actionUser("settings.manage");
+    z.number().int().positive().parse(id);
+    z.enum(["add", "ignore"]).parse(decision);
+    if (typeof network !== "string" || !parseEntry(network)) return fail("That isn't a network address.");
+    const b = await prisma.branch.findUnique({ where: { id } });
+    if (!b) return fail("This branch no longer exists.");
+    const field = decision === "add" ? "officeIps" : "ignoredIps";
+    const next = tidyEntries(`${b[field]}\n${network}`);
+    if (next.length > (decision === "add" ? 500 : 1000)) return fail(decision === "add" ? "The office Wi-Fi list is full. Remove old addresses first." : "Too many ignored networks.");
+    await prisma.$transaction(async (tx) => {
+      await tx.branch.update({ where: { id }, data: { [field]: next } });
+      if (decision === "add") await tx.officeNetworkSighting.deleteMany({ where: { branchId: id, network } });
+      await writeAudit({ actorId: actor.id, action: "UPDATE", entity: "Branch", entityId: id, before: { [field]: b[field] }, after: { [field]: next, via: "suggested network" } }, tx);
+    });
+    revalidate();
+    return { ok: true, message: decision === "add" ? `${network} added to ${b.name}` : `${network} won't be suggested again` };
   });
 }

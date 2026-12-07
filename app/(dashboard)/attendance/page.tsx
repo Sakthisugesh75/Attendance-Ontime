@@ -99,7 +99,7 @@ export default async function AttendancePage({ searchParams }: { searchParams: P
         <StatCard icon={Timer} label="Overtime" value={formatDuration(totals.overtime)} hint={monthLabel(month)} className="max-sm:col-span-2" />
       </div>
 
-      <MonthCalendar month={month} days={calendar} title="Calendar" />
+      <MonthCalendar month={month} days={calendar} title="Calendar" canFix={employee.id === user.employeeId} />
 
       <Panel title="Day by day" description="Newest first" bodyClassName="p-0">
         {shown.length === 0 ? (

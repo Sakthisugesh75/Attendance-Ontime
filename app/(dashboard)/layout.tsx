@@ -1,9 +1,12 @@
 import { cookies } from "next/headers";
 import { AppSidebar } from "@/components/layout/app-sidebar";
 import { BottomNav } from "@/components/layout/bottom-nav";
+import { OfficeGate } from "@/components/layout/office-gate";
+import { LiveUpdates } from "@/components/layout/live-updates";
 import { ReminderPopup } from "@/components/layout/reminder-popup";
 import { TopBar } from "@/components/layout/top-bar";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
+import { needsLocation } from "@/lib/access/office";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/session";
 import { getSetting } from "@/lib/settings";
@@ -38,9 +41,15 @@ export default async function DashboardLayout({ children }: { children: React.Re
           }))}
         />
         {/* Bottom padding on phones keeps content clear of the tab bar. */}
-        <div className="mx-auto w-full max-w-7xl flex-1 px-4 pt-6 pb-[calc(6.5rem+var(--inset-bottom))] sm:px-6 md:pb-8 lg:px-8 lg:py-8">{children}</div>
+        <div className="mx-auto w-full max-w-7xl flex-1 px-4 pt-6 pb-[calc(6.5rem+var(--inset-bottom))] sm:px-6 md:pb-8 lg:px-8 lg:py-8">
+          {/* Office-only roles: background location check, and what's closed while they're away. */}
+          {needsLocation(user.office) && <OfficeGate outside={user.office.mode === "outside"} roleName={user.roleName} />}
+          {children}
+        </div>
         <BottomNav access={access} />
         <ReminderPopup />
+        {/* Bell, register and approvals stay current while the page is open. */}
+        <LiveUpdates />
       </SidebarInset>
     </SidebarProvider>
   );

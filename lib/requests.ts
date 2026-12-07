@@ -5,14 +5,17 @@ import { loadAllocation } from "@/lib/leave-allocation";
 import { computeFromContext, loadContext } from "@/lib/attendance/service";
 import { prisma } from "@/lib/prisma";
 import { getSetting } from "@/lib/settings";
-import { addDays, dbToYmd, formatDate, formatTime, istDate, ymdToDb } from "@/lib/time";
+import { addDays, dbToYmd, formatDate, formatTime, hhmmToMinutes, istDate, istMinutes, monthLabel, ymdToDb } from "@/lib/time";
 import {
   ACTIVE_STATUSES,
   availableBalance,
   checkLeaveBalance,
   checkPermission,
   checkRegularization,
+  countLeaveDays,
   countWorkingDays,
+  offKindOf,
+  type SandwichRule,
   eachDate,
   findClash,
   fmtDays,
@@ -41,6 +44,8 @@ export interface BalanceRow {
   available: number;
   /** Max days that carry into next year (null: this type doesn't carry forward). */
   carryLimit: number | null;
+  /** Weekly offs / holidays between leave days that count as leave (the leave type's sandwich rule) */
+  sandwich: SandwichRule;
 }
 
 export interface RequestRow {
@@ -187,7 +192,7 @@ export async function getBalances(employeeId: number, year: number, db: Prisma.T
       used: f.used,
       pending: Number(pending.find((p) => p.leaveTypeId === t.id)?._sum.days ?? 0),
     };
-    return { leaveTypeId: t.id, code: t.code, name: t.name, isPaid: t.isPaid, ...figures, available: availableBalance(figures), carryLimit: t.carryForward ? Number(t.maxCarryForward) : null };
+    return { leaveTypeId: t.id, code: t.code, name: t.name, isPaid: t.isPaid, ...figures, available: availableBalance(figures), carryLimit: t.carryForward ? Number(t.maxCarryForward) : null, sandwich: { weeklyOffs: t.sandwichWeeklyOffs, holidays: t.sandwichHolidays } };
   });
 }
 
@@ -272,7 +277,7 @@ export async function requestFormOptions(employeeId: number): Promise<RequestFor
     getSetting("caps"),
     usage(employeeId),
     prisma.attendanceRecord.findMany({
-      where: { employeeId, date: { gte: ymdToDb(addDays(today, -62)), lt: ymdToDb(today) } },
+      where: { employeeId, date: { gte: ymdToDb(addDays(today, -62)), lte: ymdToDb(today) } },
       select: { date: true, punchInAt: true, punchOutAt: true },
     }),
     prisma.attendanceRequest.findMany({
@@ -306,7 +311,7 @@ export async function requestFormOptions(employeeId: number): Promise<RequestFor
 
 // ---- Server-side validation of a new request ---------------------------------
 
-export type Validation = { ok: true; days: number | null; warning?: string } | { ok: false; error: string; field?: string };
+export type Validation = { ok: true; days: number | null; warning?: string; sandwich?: SandwichRule } | { ok: false; error: string; field?: string };
 
 /**
  * Every business rule for a new request. Runs on the server with fresh data. `who` is the
@@ -318,6 +323,16 @@ export async function validateNewRequest(employeeId: number, v: NormalizedReques
   return res.ok ? { ...res, warning: res.warning && speakAbout(res.warning.replace(" HR will see that when deciding.", ""), who) } : { ...res, error: speakAbout(res.error, who) };
 }
 
+/** The first month in from–to whose payroll is locked with a payslip for this person, if any. */
+export async function lockedPayrollMonth(db: Prisma.TransactionClient, employeeId: number, from: string, to: string): Promise<string | null> {
+  const run = await db.payrollRun.findFirst({
+    where: { status: "LOCKED", month: { gte: from.slice(0, 7), lte: to.slice(0, 7) }, payslips: { some: { employeeId } } },
+    orderBy: { month: "asc" },
+    select: { month: true },
+  });
+  return run?.month ?? null;
+}
+
 async function checkNewRequest(employeeId: number, v: NormalizedRequest): Promise<Validation> {
   const fail = (error: string, field?: string): Validation => ({ ok: false, error, field });
   const employee = await prisma.employee.findFirst({ where: { id: employeeId, deletedAt: null }, select: { joiningDate: true, exitDate: true } });
@@ -327,6 +342,9 @@ async function checkNewRequest(employeeId: number, v: NormalizedRequest): Promis
   const today = istDate();
   if (v.fromDate < joining) return fail(`You joined on ${formatDate(joining)}. Pick a date from then on.`, "fromDate");
   if (exit && v.toDate > exit) return fail(`Your last working day is ${formatDate(exit)}.`, "toDate");
+  // Paid months are closed: no new leave, permission or punch fix inside them.
+  const locked = await lockedPayrollMonth(prisma, employeeId, v.fromDate, v.toDate);
+  if (locked) return fail(`Payroll for ${monthLabel(locked)} is already done, so you can't ask for days in it. Ask HR if something needs fixing.`, "fromDate");
 
   // Clashes with requests that already hold these dates.
   const existing = await prisma.attendanceRequest.findMany({
@@ -354,12 +372,14 @@ async function checkNewRequest(employeeId: number, v: NormalizedRequest): Promis
       if (!(await prisma.leaveType.count({ where: { id: type.id, ...(await leaveTypeScope(employeeId)) } }))) {
         return fail(`${type.name} isn't available for this designation.`, "leaveTypeId");
       }
-      const days = countWorkingDays(v.fromDate, v.toDate, isOff, v.halfDay);
+      // Weekly offs and holidays don't count, unless the type's sandwich rule counts those between leave days.
+      const sandwich: SandwichRule = { weeklyOffs: type.sandwichWeeklyOffs, holidays: type.sandwichHolidays };
+      const days = countLeaveDays(v.fromDate, v.toDate, (d) => offKindOf(off[d]), v.halfDay, sandwich);
       if (days <= 0) return fail("Those dates are all weekly offs or holidays. Nothing to apply for.", "fromDate");
       const balance = (await getBalances(employeeId, Number(v.fromDate.slice(0, 4)))).find((b) => b.leaveTypeId === type.id);
       const error = checkLeaveBalance(days, balance?.available ?? 0, type.isPaid);
       if (error) return fail(error, "leaveTypeId");
-      return { ok: true, days };
+      return { ok: true, days, sandwich };
     }
     case "WFH": {
       const days = countWorkingDays(v.fromDate, v.toDate, isOff);
@@ -379,7 +399,13 @@ async function checkNewRequest(employeeId: number, v: NormalizedRequest): Promis
     case "ON_DUTY":
       return { ok: true, days: countWorkingDays(v.fromDate, v.toDate, isOff) };
     case "REGULARIZATION": {
-      if (v.fromDate >= today) return fail("Regularization is for past days. Use punch in/out for today.", "fromDate");
+      if (v.fromDate > today) return fail("A punch fix can't be for a future day.", "fromDate");
+      // Today is fine for times already gone (arrived with a dead phone, left before punching out).
+      if (v.fromDate === today) {
+        const nowMin = istMinutes(new Date(), today);
+        if (v.startTime && hhmmToMinutes(v.startTime) > nowMin) return fail("That punch-in time hasn't happened yet.", "startTime");
+        if (v.endTime && hhmmToMinutes(v.endTime) > nowMin) return fail("That punch-out time hasn't happened yet. Punch out normally instead.", "endTime");
+      }
       const record = await prisma.attendanceRecord.findUnique({ where: { employeeId_date: { employeeId, date: ymdToDb(v.fromDate) } } });
       const error = checkRegularization(record, v);
       if (error) return fail(error, v.startTime ? "endTime" : "startTime");

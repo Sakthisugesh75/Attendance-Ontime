@@ -48,6 +48,8 @@ next-env.d.ts
 /playwright-report/
 /.next-build/
 /.next-dev/
+/.next-test/
+/.next-shot/
 .serve.lock
 
 # Never commit real data or deploy artifacts (they live in ../Attendance-private)
@@ -65,3 +67,10 @@ next-env.d.ts
 # local tool folders
 /.agents/
 /.claude/settings.local.json
+
+# The Android app file the website offers (npm run publish:apk); shipped by the deploy bundle
+/downloads/
+
+# Firebase service-account keys (push notifications): never in git; keep the file outside the website folder
+*-firebase-adminsdk-*.json
+firebase-service-account*.json

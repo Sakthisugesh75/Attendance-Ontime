@@ -67,11 +67,14 @@ export async function createBackup(): Promise<{ buffer: Buffer; counts: Record<s
 
 export class BackupError extends Error {}
 
+/** A backup unpacks to well under this; a small file that would unpack to more is refused (a "zip bomb"). */
+const MAX_UNZIPPED = 512 * 1024 * 1024;
+
 /** Reads and checks an uploaded backup (gzipped or plain JSON). */
 export async function parseBackup(raw: Buffer): Promise<BackupFile> {
   let text: string;
   try {
-    text = (raw[0] === 0x1f && raw[1] === 0x8b ? gunzipSync(raw) : raw).toString("utf8");
+    text = (raw[0] === 0x1f && raw[1] === 0x8b ? gunzipSync(raw, { maxOutputLength: MAX_UNZIPPED }) : raw).toString("utf8");
   } catch {
     throw new BackupError("This file is damaged or isn't a backup.");
   }

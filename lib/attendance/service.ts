@@ -5,6 +5,8 @@ import { getSetting } from "@/lib/settings";
 import type { WfhHours } from "@/lib/validations/settings";
 import { addDays, dbToYmd, hhmmToMinutes, istDate, istMinutes, weekdayOf, ymdToDb } from "@/lib/time";
 import { groupByDate, holidayFor, type BranchHoliday } from "@/lib/branch-rules";
+import { publish } from "@/lib/live-signal";
+import { sandwichedDays, type OffKind } from "@/lib/validations/requests";
 import { computeDayStatus, type DayInput, type DayResult } from "./compute-status";
 import { isWeeklyOff, type WeeklyOffPattern, type WeeklyOffRuleLike } from "./weekly-off";
 
@@ -45,6 +47,9 @@ interface CtxRequest {
   halfDay: HalfDaySession | null;
   startTime: string | null;
   endTime: string | null;
+  /** Leave: weekly offs / holidays between its leave days count as leave (copied from the type when made) */
+  sandwichWeeklyOffs: boolean;
+  sandwichHolidays: boolean;
 }
 
 const recordKey = (employeeId: number, ymd: string) => `${employeeId}:${ymd}`;
@@ -72,6 +77,20 @@ export async function loadContext(employeeIds: number[], from: string, to: strin
     }),
     getSetting("wfhHours"),
   ]);
+
+  // The sandwich rule looks at every day of a leave, so holidays are needed for the whole of any
+  // leave that runs past the range asked for.
+  const leaves = requests.filter((r) => r.type === "LEAVE");
+  const wideFrom = leaves.reduce((m, r) => (dbToYmd(r.fromDate) < m ? dbToYmd(r.fromDate) : m), from);
+  const wideTo = leaves.reduce((m, r) => (dbToYmd(r.toDate) > m ? dbToYmd(r.toDate) : m), to);
+  if (wideFrom < from || wideTo > to) {
+    holidays.push(
+      ...(await prisma.holiday.findMany({
+        where: { date: { gte: ymdToDb(wideFrom), lte: ymdToDb(wideTo) }, NOT: { date: { gte: ymdToDb(from), lte: ymdToDb(to) } } },
+        include: { branches: { select: { branchId: true } } },
+      })),
+    );
+  }
 
   return {
     employees: new Map(
@@ -109,6 +128,8 @@ export async function loadContext(employeeIds: number[], from: string, to: strin
       halfDay: r.halfDay,
       startTime: r.startTime,
       endTime: r.endTime,
+      sandwichWeeklyOffs: r.sandwichWeeklyOffs,
+      sandwichHolidays: r.sandwichHolidays,
     })),
     records: new Map(records.map((r) => [recordKey(r.employeeId, dbToYmd(r.date)), r])),
     wfhHours,
@@ -131,6 +152,23 @@ export interface DayView extends DayResult {
   timing: DayInput["timing"];
 }
 
+/** Weekly off, holiday or neither, for one employee on a date (the same rules as the day itself). */
+function offKindOn(ctx: AttendanceContext, emp: CtxEmployee, ymd: string): OffKind {
+  if (holidayFor(ctx.holidays, ymd, emp.branchId ?? null)) return "holiday";
+  const shift = shiftFor(ctx, emp.id, ymd);
+  return isWeeklyOff(ctx.rules, ymd, { shiftId: shift?.id ?? null, departmentId: emp.departmentId, designationId: emp.designationId }) ? "weekly" : null;
+}
+
+/**
+ * Does a leave cover this day off? Only under its sandwich rule, with leave days on both sides;
+ * otherwise a weekly off or holiday inside a leave stays a weekly off or holiday, as the balance
+ * counted it.
+ */
+function leaveCoversDayOff(ctx: AttendanceContext, emp: CtxEmployee, leave: CtxRequest, ymd: string): boolean {
+  if (!leave.sandwichWeeklyOffs && !leave.sandwichHolidays) return false;
+  return sandwichedDays(leave.from, leave.to, (d) => offKindOn(ctx, emp, d), { weeklyOffs: leave.sandwichWeeklyOffs, holidays: leave.sandwichHolidays }).includes(ymd);
+}
+
 /** Computes one employee-day from a loaded context. `now` decides whether the day is over. */
 export function computeFromContext(ctx: AttendanceContext, employeeId: number, ymd: string, now = new Date()): DayView {
   const emp = ctx.employees.get(employeeId);
@@ -146,7 +184,8 @@ export function computeFromContext(ctx: AttendanceContext, employeeId: number, y
   const weeklyOff = isWeeklyOff(ctx.rules, ymd, { shiftId: shift?.id ?? null, departmentId: emp.departmentId, designationId: emp.designationId });
 
   const reqs = ctx.requests.filter((r) => r.employeeId === employeeId && r.from <= ymd && r.to >= ymd);
-  const leave = reqs.find((r) => r.type === "LEAVE");
+  const leaveRequest = reqs.find((r) => r.type === "LEAVE");
+  const leave = leaveRequest && (holiday || weeklyOff) && !leaveCoversDayOff(ctx, emp, leaveRequest, ymd) ? undefined : leaveRequest;
   const permission = reqs.find((r) => r.type === "PERMISSION" && r.startTime && r.endTime);
   const wfh = reqs.some((r) => r.type === "WFH");
   // WFH working hours replace the shift's times on an approved WFH working day. The full day
@@ -200,6 +239,8 @@ export async function recomputeDay(employeeId: number, ymd: string, opts: { dayO
 }
 
 async function saveDay(employeeId: number, ymd: string, view: DayView) {
+  // Open screens showing this person's day refresh (lib/live.ts).
+  publish("attendance", { employeeIds: [employeeId] });
   const data = {
     status: view.status,
     workedMinutes: view.workedMinutes,

@@ -35,11 +35,13 @@ export interface RequestsViewProps {
     selfEmployeeId: number | null;
   } | null;
   openNew: RequestTypeKey | null;
+  /** First day for the request opened by ?new= (from a reminder) */
+  openDate?: string;
   /** ?record=<employeeId>: open "Record for employee" with that employee picked */
   recordFor: number | null;
 }
 
-export function RequestsView({ view, showTabs, mine, approvals, openNew, recordFor }: RequestsViewProps) {
+export function RequestsView({ view, showTabs, mine, approvals, openNew, openDate, recordFor }: RequestsViewProps) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -127,7 +129,7 @@ export function RequestsView({ view, showTabs, mine, approvals, openNew, recordF
         </>
       )}
 
-      {mine && <RequestSheet open={sheetOpen} onOpenChange={onSheetChange} options={mine.options} initialType={openNew ?? undefined} />}
+      {mine && <RequestSheet open={sheetOpen} onOpenChange={onSheetChange} options={mine.options} initialType={openNew ?? undefined} initialDate={openDate} />}
       {approvals && <RecordRequestSheet key={record.key} open={record.open} onOpenChange={onRecordChange} employees={entryEmployees} initialEmployeeId={record.employeeId} />}
     </div>
   );

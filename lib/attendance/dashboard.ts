@@ -164,3 +164,10 @@ export async function teamToday(ids: number[] | null = null, now = new Date()) {
     off: people.filter((p) => p.status === "HOLIDAY" || p.status === "WEEKLY_OFF"),
   };
 }
+
+/** One month of someone's calendar (any month; future days are marked, not computed). For the mobile app. */
+export async function employeeMonth(employeeId: number, month: string, now = new Date()): Promise<CalendarDay[]> {
+  const today = istDate(now);
+  const days = await monthView(employeeId, monthDates(month));
+  return days.map((d) => toCalendarDay(d, today));
+}

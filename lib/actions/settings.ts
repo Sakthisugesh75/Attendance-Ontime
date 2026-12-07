@@ -13,6 +13,7 @@ import { writeAudit } from "@/lib/audit";
 import { prisma } from "@/lib/prisma";
 import { actionUser, Forbidden } from "@/lib/session";
 import { getSetting, setSetting } from "@/lib/settings";
+import { looksLikeImage } from "@/lib/upload-guards";
 import { addDays, dbToYmd, formatDate, istDate, ymdToDb } from "@/lib/time";
 import {
   allocateYearSchema,
@@ -123,13 +124,6 @@ export async function saveCompany(input: CompanyFormInput): Promise<SettingsResu
 }
 
 /** Checks the first bytes so a renamed file can't pass as an image. */
-function looksLikeImage(buf: Buffer, ext: string) {
-  if (ext === "png") return buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
-  if (ext === "jpg") return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
-  if (ext === "webp") return buf.subarray(0, 4).toString("ascii") === "RIFF" && buf.subarray(8, 12).toString("ascii") === "WEBP";
-  return false;
-}
-
 export async function uploadLogo(form: FormData): Promise<SettingsResult> {
   return guarded("uploadLogo", async () => {
     const actor = await actionUser("settings.manage");
@@ -543,7 +537,7 @@ export async function deleteShift(id: number): Promise<SettingsResult> {
 
 // ---- Leave types -----------------------------------------------------------------------
 
-const leaveSnapshot = (t: { code: string; name: string; yearlyQuota: Prisma.Decimal | number; isPaid: boolean; carryForward: boolean; maxCarryForward: Prisma.Decimal | number; isActive: boolean }) => ({
+const leaveSnapshot = (t: { code: string; name: string; yearlyQuota: Prisma.Decimal | number; isPaid: boolean; carryForward: boolean; maxCarryForward: Prisma.Decimal | number; isActive: boolean; sandwichWeeklyOffs: boolean; sandwichHolidays: boolean }) => ({
   code: t.code,
   name: t.name,
   yearlyQuota: Number(t.yearlyQuota),
@@ -551,6 +545,8 @@ const leaveSnapshot = (t: { code: string; name: string; yearlyQuota: Prisma.Deci
   carryForward: t.carryForward,
   maxCarryForward: Number(t.maxCarryForward),
   isActive: t.isActive,
+  sandwichWeeklyOffs: t.sandwichWeeklyOffs,
+  sandwichHolidays: t.sandwichHolidays,
 });
 
 export async function saveLeaveType(id: number | null, input: LeaveTypeInput): Promise<SettingsResult> {
@@ -867,5 +863,29 @@ export async function deleteReportForm(id: number): Promise<SettingsResult> {
     revalidateSettings();
     revalidatePath("/daily-reports");
     return ok(`${t.name} deleted. Those people now use the default form.`);
+  });
+}
+
+// ---- Phone browser (per role) -------------------------------------------------------
+
+/**
+ * Settings → Mobile app → Phone browser: may people with this role use the website in a browser
+ * on an Android phone? Off = they must use the app there; computers, tablets and iPhones are not
+ * affected. Anyone already signed in on a phone browser is sent to /app on their next page.
+ */
+export async function savePhoneWeb(roleId: number, allowed: boolean): Promise<SettingsResult> {
+  return guarded("savePhoneWeb", async () => {
+    const actor = await actionUser("settings.manage", "mobile.manage", "access.manage");
+    const parsed = z.object({ roleId: z.number().int().positive(), allowed: z.boolean() }).safeParse({ roleId, allowed });
+    if (!parsed.success) return fail("Pick a role.");
+    const role = await prisma.accessRole.findUnique({ where: { id: parsed.data.roleId }, select: { id: true, name: true, systemKey: true, phoneWeb: true } });
+    if (!role) return fail("That role no longer exists. Reload the page.");
+    if (role.systemKey === "SUPER_ADMIN" && !actor.isSuperAdmin) return fail("Only a Super Admin can change this for the Super Admin role.");
+    if (role.phoneWeb === parsed.data.allowed) return ok("Already saved");
+    await prisma.accessRole.update({ where: { id: role.id }, data: { phoneWeb: parsed.data.allowed } });
+    await writeAudit({ actorId: actor.id, action: "UPDATE", entity: "AccessRole", entityId: String(role.id), before: { name: role.name, phoneWeb: role.phoneWeb }, after: { name: role.name, phoneWeb: parsed.data.allowed } });
+    revalidateSettings();
+    revalidatePath("/access");
+    return ok(parsed.data.allowed ? `${role.name}: website allowed on phones` : `${role.name}: app only on phones`);
   });
 }

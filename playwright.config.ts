@@ -25,6 +25,8 @@ export default defineConfig({
     url: `http://localhost:${PORT}/login`,
     timeout: 420_000,
     reuseExistingServer: false,
-    env: { DATABASE_URL: E2E_DATABASE_URL, NEXT_DIST_DIR: ".next-e2e", APP_URL: `http://localhost:${PORT}` },
+    // NUDGES=off: the built-in "not punched in / late / report" pop-ups depend on the clock and would
+    // cover whatever a test clicks. Their wording is unit-tested (tests/unit/nudge-copy.test.ts).
+    env: { DATABASE_URL: E2E_DATABASE_URL, NEXT_DIST_DIR: ".next-e2e", APP_URL: `http://localhost:${PORT}`, NUDGES: "off" },
   },
 });

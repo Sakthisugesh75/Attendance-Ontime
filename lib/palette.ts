@@ -2,7 +2,7 @@
  * Pure helpers for the command palette and the top-bar breadcrumbs (unit-tested).
  * Both read the sidebar's NAV so labels stay in one place.
  */
-import { can, type Access, type Permission } from "@/lib/access/permissions";
+import { canAny, type Access, type Permission } from "@/lib/access/permissions";
 
 export interface PaletteEntry {
   id: string;
@@ -47,7 +47,7 @@ export function filterPalette<T extends PaletteEntry>(entries: T[], query: strin
 
 interface NavLike {
   label: string;
-  items: { href: string; label: string; perm?: Permission; keywords?: string }[];
+  items: { href: string; label: string; perm?: Permission | Permission[]; keywords?: string }[];
 }
 
 export type NavAccess = Pick<Access, "isSuperAdmin" | "permissions"> & {
@@ -61,11 +61,11 @@ export type NavAccess = Pick<Access, "isSuperAdmin" | "permissions"> & {
  * True if the access may open a NAV item: open to everyone when it names neither a permission nor
  * a need; otherwise the permission OR the need (employee record / writes daily reports) is enough.
  */
-export function navAllowed(item: { perm?: Permission; needs?: "employee" | "reports" }, access: NavAccess | null): boolean {
+export function navAllowed(item: { perm?: Permission | Permission[]; needs?: "employee" | "reports" }, access: NavAccess | null): boolean {
   if (!item.perm && !item.needs) return true;
   if (access === null) return false;
   const need = item.needs === "employee" ? !!access.hasEmployee : item.needs === "reports" ? !!access.writesReports : false;
-  return need || (!!item.perm && can(access, item.perm));
+  return need || (!!item.perm && canAny(access, ...[item.perm].flat()));
 }
 
 /** NAV items the access may open, flattened with their section label. */
