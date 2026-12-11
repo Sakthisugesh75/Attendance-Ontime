@@ -11,7 +11,8 @@ import { ruleInForce, type WeeklyOffPattern } from "@/lib/attendance/weekly-off"
 import { approvalFlowsSchema, type ApprovalFlows } from "@/lib/approval-flow";
 import { writeAudit } from "@/lib/audit";
 import { prisma } from "@/lib/prisma";
-import { actionUser, Forbidden } from "@/lib/session";
+import { choiceOf, valueOf, type PhoneWebChoice } from "@/lib/phone-web-rule";
+import { actionUser, canReachEmployee, Forbidden, scopeEmployeeIds } from "@/lib/session";
 import { getSetting, setSetting } from "@/lib/settings";
 import { looksLikeImage } from "@/lib/upload-guards";
 import { addDays, dbToYmd, formatDate, istDate, ymdToDb } from "@/lib/time";
@@ -886,6 +887,54 @@ export async function savePhoneWeb(roleId: number, allowed: boolean): Promise<Se
     await writeAudit({ actorId: actor.id, action: "UPDATE", entity: "AccessRole", entityId: String(role.id), before: { name: role.name, phoneWeb: role.phoneWeb }, after: { name: role.name, phoneWeb: parsed.data.allowed } });
     revalidateSettings();
     revalidatePath("/access");
-    return ok(parsed.data.allowed ? `${role.name}: website allowed on phones` : `${role.name}: app only on phones`);
+    return ok(parsed.data.allowed ? `${role.name}: website allowed on phones` : `${role.name}: mobile app only on phones`);
+  });
+}
+
+// ---- Phone browser (per department and per person) -----------------------------------
+
+const choiceSchema = z.enum(["follow", "app", "allow"]);
+const choiceWords: Record<PhoneWebChoice, string> = { follow: "follows the role", app: "mobile app only on phones", allow: "website allowed on phones" };
+
+/**
+ * A department's phone browser rule: "app" / "allow" for everyone in it (unless a person has their
+ * own setting), or "follow" each person's role. It covers everyone in the department, so only
+ * someone who reaches every employee may change it.
+ */
+export async function savePhoneWebDepartment(departmentId: number, choice: PhoneWebChoice): Promise<SettingsResult> {
+  return guarded("savePhoneWebDepartment", async () => {
+    const actor = await actionUser("settings.manage", "mobile.manage", "access.manage");
+    const parsed = z.object({ departmentId: z.number().int().positive(), choice: choiceSchema }).safeParse({ departmentId, choice });
+    if (!parsed.success) return fail("Pick a department and a setting.");
+    if ((await scopeEmployeeIds(actor)) !== null) return fail("A department's setting covers everyone in it. Ask someone who can see every employee.");
+    const dept = await prisma.department.findUnique({ where: { id: parsed.data.departmentId }, select: { id: true, name: true, phoneWeb: true } });
+    if (!dept) return fail("That department no longer exists. Reload the page.");
+    const next = valueOf(parsed.data.choice);
+    if (dept.phoneWeb === next) return ok("Already saved");
+    await prisma.department.update({ where: { id: dept.id }, data: { phoneWeb: next } });
+    await writeAudit({ actorId: actor.id, action: "UPDATE", entity: "Department", entityId: String(dept.id), before: { name: dept.name, phoneWeb: choiceOf(dept.phoneWeb) }, after: { name: dept.name, phoneWeb: parsed.data.choice } });
+    revalidateSettings();
+    return ok(`${dept.name}: ${choiceWords[parsed.data.choice]}`);
+  });
+}
+
+/** One person's phone browser rule: "app" / "allow" whatever their department and role say, or "follow" them. */
+export async function savePhoneWebPerson(employeeId: number, choice: PhoneWebChoice): Promise<SettingsResult> {
+  return guarded("savePhoneWebPerson", async () => {
+    const actor = await actionUser("settings.manage", "mobile.manage", "access.manage");
+    const parsed = z.object({ employeeId: z.number().int().positive(), choice: choiceSchema }).safeParse({ employeeId, choice });
+    if (!parsed.success) return fail("Pick a person and a setting.");
+    const e = await prisma.employee.findFirst({
+      where: { id: parsed.data.employeeId, deletedAt: null },
+      select: { id: true, fullName: true, phoneWeb: true, user: { select: { role: true } } },
+    });
+    if (!e || !(await canReachEmployee(actor, e.id))) return fail("That person isn't in your list. Reload the page.");
+    if (e.user?.role === "SUPER_ADMIN" && !actor.isSuperAdmin) return fail("Only a Super Admin can change this for a Super Admin.");
+    const next = valueOf(parsed.data.choice);
+    if (e.phoneWeb === next) return ok("Already saved");
+    await prisma.employee.update({ where: { id: e.id }, data: { phoneWeb: next } });
+    await writeAudit({ actorId: actor.id, action: "UPDATE", entity: "Employee", entityId: String(e.id), before: { name: e.fullName, phoneWeb: choiceOf(e.phoneWeb) }, after: { name: e.fullName, phoneWeb: parsed.data.choice } });
+    revalidateSettings();
+    return ok(`${e.fullName}: ${choiceWords[parsed.data.choice]}`);
   });
 }

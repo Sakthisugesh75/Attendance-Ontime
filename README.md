@@ -21,7 +21,7 @@ Phase 3 was brought forward at the owner's request.
 
 ## Run it locally
 
-Needs Node 20+ and MySQL 8 (WAMP's MySQL works: `root`, no password).
+Needs Node 20.19+ (22 recommended) and MySQL 8 (WAMP's MySQL works: `root`, no password).
 
 ```bash
 npm install
@@ -194,7 +194,7 @@ components/layout/     sidebar, top bar, notification bell
 lib/attendance/        compute-status (pure), weekly-off, service (DB), dashboard view models
 lib/actions/           server actions (auth, punch, notifications); each validates with Zod and checks the role
 lib/auth.ts            Auth.js: credentials, lockout (5 tries → 15 min), remember-me, live role refresh
-middleware.ts          sign-in, forced password change and role gates (pages re-check on the server)
+proxy.ts               sign-in, forced password change and role gates (pages re-check on the server)
 prisma/                schema, migrations, seed
 tests/unit, tests/e2e  Vitest and Playwright
 ```

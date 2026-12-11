@@ -16,7 +16,7 @@ export const dynamic = "force-dynamic";
  * install it, and the iPhone fallback. Share the link /app with staff.
  */
 export default async function GetAppPage({ searchParams }: { searchParams: Promise<{ blocked?: string }> }) {
-  // Sent here by the middleware: this person's role must use the app on a phone.
+  // Sent here by the proxy (proxy.ts): this person's role must use the app on a phone.
   const blocked = (await searchParams).blocked === "phone";
   const app = await androidApp();
   const ua = (await headers()).get("user-agent") ?? "";

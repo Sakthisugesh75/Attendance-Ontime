@@ -7,7 +7,7 @@ generator client {
 
 datasource db {
   provider = "mysql"
-  url      = env("DATABASE_URL")
+  // The URL lives in prisma.config.ts (Prisma 7).
 }
 
 // ---------------------------------------------------------------------------
@@ -146,6 +146,14 @@ model User {
   accessRoleId       Int?
   /// Bumped to sign the user out everywhere (sessions carry the version they were issued with)
   sessionVersion     Int       @default(0)
+  /// Two-step sign-in (authenticator app): the secret, encrypted with a key from AUTH_SECRET (lib/two-step.ts).
+  /// Set when setup starts; two-step is on only once twoStepEnabledAt is set.
+  twoStepSecret      String?   @db.VarChar(255)
+  twoStepEnabledAt   DateTime? @db.DateTime(3)
+  /// The 30-second step of the last accepted code, so each code works only once
+  twoStepLastStep    Int?
+  /// Unused one-time recovery codes (SHA-256 hashes, JSON array); a code is removed when used
+  twoStepRecovery    Json?
   createdAt          DateTime  @default(now()) @db.DateTime(3)
   updatedAt          DateTime  @updatedAt @db.DateTime(3)
 
@@ -179,6 +187,8 @@ model PasswordResetToken {
 model Department {
   id             Int             @id @default(autoincrement())
   name           String          @unique @db.VarChar(100)
+  /// Website in an Android phone browser for this department: null = follow each person's role, false = app only, true = allowed
+  phoneWeb       Boolean?
   employees      Employee[]
   weeklyOffRules WeeklyOffRule[]
 }
@@ -221,6 +231,8 @@ model Employee {
   reportRequired     Boolean?
   /// Office-only roles: HR lets this person use the full app from anywhere up to and including this day
   remoteAllowedUntil DateTime?      @db.Date
+  /// Website in an Android phone browser for this person: null = follow the department, then the role; false = app only; true = allowed
+  phoneWeb           Boolean?
   deletedAt          DateTime?      @db.DateTime(3)
   createdAt          DateTime       @default(now()) @db.DateTime(3)
   updatedAt          DateTime       @updatedAt @db.DateTime(3)

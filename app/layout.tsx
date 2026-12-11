@@ -1,7 +1,9 @@
 import type { Metadata, Viewport } from "next";
 import { Outfit } from "next/font/google";
+import { headers } from "next/headers";
 import { AppUpdate } from "@/components/layout/app-update";
 import { DeviceProbe } from "@/components/layout/device-probe";
+import { MomentHost } from "@/components/moments/moment-host";
 import { NativeBridge } from "@/components/layout/native-bridge";
 import { ServiceWorker } from "@/components/layout/service-worker";
 import { ThemeProvider } from "@/components/layout/theme-provider";
@@ -30,14 +32,18 @@ export const viewport: Viewport = {
   viewportFit: "cover",
 };
 
-export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+  // The Content-Security-Policy nonce from the proxy (proxy.ts, lib/csp.ts): the theme script needs it
+  // to run. Reading it renders every page per request, which a per-request nonce requires.
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
   return (
     <html lang="en" suppressHydrationWarning className={appFont.variable}>
       <body>
-        <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
+        <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange nonce={nonce}>
           <TooltipProvider delayDuration={300}>{children}</TooltipProvider>
           <Toaster richColors position="top-center" />
           <AppUpdate />
+          <MomentHost />
         </ThemeProvider>
         <ServiceWorker />
         <NativeBridge />

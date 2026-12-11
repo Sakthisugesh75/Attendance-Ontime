@@ -93,6 +93,7 @@ function Routes() {
           <Stack.Screen name="reports" />
           <Stack.Screen name="notifications" />
           <Stack.Screen name="password" />
+          <Stack.Screen name="security" />
         </Stack.Protected>
       </Stack>
     </>

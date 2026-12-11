@@ -72,10 +72,10 @@ export const EMPLOYEE_STATUS_LABEL = { ACTIVE: "Active", ON_NOTICE: "On notice",
 export const employeeListParams = z.object({
   q: z.string().trim().max(100).catch(""),
   status: z.enum(["ALL", "ACTIVE", "ON_NOTICE", "EXITED", "REMOVED"]).catch("ALL"),
-  department: z.coerce.number().int().positive().optional().catch(undefined),
-  branch: z.coerce.number().int().positive().optional().catch(undefined),
+  department: z.coerce.number<number>().int().positive().optional().catch(undefined),
+  branch: z.coerce.number<number>().int().positive().optional().catch(undefined),
   sort: z.enum(["name", "code", "joined"]).catch("name"),
   dir: z.enum(["asc", "desc"]).catch("asc"),
-  page: z.coerce.number().int().min(1).catch(1),
+  page: z.coerce.number<number>().int().min(1).catch(1),
 });
 export type EmployeeListParams = z.infer<typeof employeeListParams>;

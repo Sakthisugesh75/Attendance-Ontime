@@ -1,5 +1,5 @@
 import { Building2, CalendarRange, MapPinned, ClipboardList, Clock, DatabaseBackup, FileText, MapPin, Network, Plane, SlidersHorizontal, Smartphone, type LucideIcon } from "lucide-react";
-import Link from "next/link";
+import { NavLink } from "@/components/layout/nav-link";
 import { cn } from "@/lib/utils";
 import { SETTINGS_TABS, type SettingsTab } from "@/lib/validations/settings";
 import { ScrollIntoView } from "./scroll-into-view";
@@ -45,7 +45,7 @@ export function SettingsNav({ active, only }: { active: SettingsTab; only?: Sett
           const current = key === active;
           return (
             <li key={key} className="shrink-0">
-              <Link
+              <NavLink
                 href={`/settings?tab=${key}`}
                 scroll={false}
                 aria-current={current ? "page" : undefined}
@@ -61,7 +61,7 @@ export function SettingsNav({ active, only }: { active: SettingsTab; only?: Sett
                 </span>
                 <TabPending />
                 {current && <ScrollIntoView />}
-              </Link>
+              </NavLink>
             </li>
           );
         })}

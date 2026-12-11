@@ -3,7 +3,7 @@
 import { randomInt } from "node:crypto";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import bcrypt from "bcryptjs";
+import { hashPassword } from "@/lib/password";
 import type { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
@@ -207,7 +207,7 @@ export async function createEmployee(input: EmployeeInput): Promise<EmployeeResu
               email: v.email || null,
               phone: v.phone || null,
               role: "EMPLOYEE",
-              passwordHash: await bcrypt.hash(password, 10),
+              passwordHash: await hashPassword(password),
               mustChangePassword: true,
             },
           })
@@ -308,7 +308,7 @@ export async function updateEmployee(id: number, input: EmployeeInput): Promise<
       if (v.login.enabled && !before.user) {
         password = tempPassword();
         const user = await tx.user.create({
-          data: { name: v.fullName, email: v.email || null, phone: v.phone || null, role: "EMPLOYEE", passwordHash: await bcrypt.hash(password, 10), mustChangePassword: true },
+          data: { name: v.fullName, email: v.email || null, phone: v.phone || null, role: "EMPLOYEE", passwordHash: await hashPassword(password), mustChangePassword: true },
         });
         await assignAccessRole(tx, user.id, role!.id);
         userId = user.id;
@@ -556,7 +556,7 @@ export async function resetEmployeePassword(id: number): Promise<EmployeeResult>
     await prisma.user.update({
       where: { id: e.user.id },
       // Signs the person out everywhere (web and app), like every other password reset.
-      data: { passwordHash: await bcrypt.hash(password, 10), mustChangePassword: true, failedLoginCount: 0, lockedUntil: null, sessionVersion: { increment: 1 } },
+      data: { passwordHash: await hashPassword(password), mustChangePassword: true, failedLoginCount: 0, lockedUntil: null, sessionVersion: { increment: 1 } },
     });
     clearLoginBlocks(e.user);
     await prisma.passwordResetToken.updateMany({ where: { userId: e.user.id, usedAt: null }, data: { usedAt: new Date() } });

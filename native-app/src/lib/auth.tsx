@@ -20,7 +20,8 @@ interface AuthValue {
   status: Status;
   mustChangePassword: boolean;
   notice: string | null;
-  signIn: (identifier: string, password: string) => Promise<void>;
+  /** `code`: the authenticator or recovery code, once the server answered "two_step" */
+  signIn: (identifier: string, password: string, code?: string) => Promise<void>;
   signOut: () => Promise<void>;
   unlock: () => Promise<string | null>;
   passwordChanged: (t: TokenPair) => Promise<void>;
@@ -73,14 +74,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => sub.remove();
   }, []);
 
-  const signIn = useCallback(async (identifier: string, password: string) => {
+  const signIn = useCallback(async (identifier: string, password: string, code?: string) => {
     const device = await deviceInfo();
     // A new hardware key for this sign-in, certified for the server's one-time challenge.
     const { challenge } = await publicPost<{ challenge: string }>("/auth/challenge", {});
     // Before the new key replaces it: the current key (if any) vouches for this sign-in.
     const previousKeyProof = await proveCurrentKey(challenge);
     const key = await createDeviceKey(challenge);
-    const r = await publicPost<TokenPair & { mustChangePassword: boolean }>("/auth/login", { identifier, password, ...device, challenge, ...key, ...(previousKeyProof ? { previousKeyProof } : {}) });
+    const r = await publicPost<TokenPair & { mustChangePassword: boolean }>("/auth/login", { identifier, password, ...device, challenge, ...key, ...(previousKeyProof ? { previousKeyProof } : {}), ...(code ? { code } : {}) });
     await saveTokens(r);
     setNotice(null);
     setMustChange(r.mustChangePassword);

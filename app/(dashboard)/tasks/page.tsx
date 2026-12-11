@@ -27,9 +27,10 @@ export default async function TasksPage({ searchParams }: { searchParams: Promis
     );
   }
 
+  // One round for what the tabs depend on (the setup lists ride along), then one for the lists.
   await ensureTaskDefaults();
-  const ctx = await assignContext(user);
-  const gave = ctx.assignsOthers || (await hasGivenTasks(user));
+  const [ctx, gaveAny, setup] = await Promise.all([assignContext(user), hasGivenTasks(user), taskSetup()]);
+  const gave = ctx.assignsOthers || gaveAny;
   const tabs: TaskView[] = [
     ...(hasEmployee ? (["mine"] as const) : []),
     ...(gave ? (["given"] as const) : []),
@@ -42,8 +43,7 @@ export default async function TasksPage({ searchParams }: { searchParams: Promis
   const isList = view === "mine" || view === "given" || view === "team";
   const detailId = Number(sp.id);
 
-  const [setup, counts, rows, recurrences, detail] = await Promise.all([
-    taskSetup(),
+  const [counts, rows, recurrences, detail] = await Promise.all([
     tabCounts(user, ctx, listViews),
     isList ? listTasks(user, ctx, view, params) : null,
     view === "recurring" ? listRecurrences(user, ctx) : null,

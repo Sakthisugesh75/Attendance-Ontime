@@ -16,12 +16,14 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { showMoment } from "@/components/moments/moment-host";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { commentTask, deleteTask, moveTask } from "@/lib/actions/tasks";
+import { taskStageMoment, type Moment } from "@/lib/moments";
 import type { TaskDetail, TaskRow, TaskSetup } from "@/lib/tasks/queries";
 import { formatDate, formatTime, istDate } from "@/lib/time";
 import { cn } from "@/lib/utils";
@@ -82,12 +84,14 @@ export function TaskDetailSheet({
   const stages = setup.stages.filter((s) => s.isActive || s.id === task.stage.id);
   const answers = setup.fields.map((f) => ({ f, text: fieldValueText(f.kind, task.values[f.id]) })).filter((x) => x.text);
 
-  const run = (fn: () => ReturnType<typeof moveTask>, after?: () => void) =>
+  /** `moment`: shown instead of the toast (moving the task to another stage). */
+  const run = (fn: () => ReturnType<typeof moveTask>, after?: () => void, moment?: Moment) =>
     start(async () => {
       setError("");
       const res = await fn();
       if (!res.ok) return setError(res.error);
-      toast.success(res.message);
+      if (moment) showMoment(moment);
+      else toast.success(res.message);
       after?.();
       router.refresh();
     });
@@ -124,7 +128,10 @@ export function TaskDetailSheet({
           {task.rights.work && (
             <div className="space-y-1.5">
               <Label htmlFor="task-move">Stage</Label>
-              <Select value={String(task.stage.id)} onValueChange={(v) => run(() => moveTask(task.id, Number(v)))} disabled={pending}>
+              <Select value={String(task.stage.id)} onValueChange={(v) => {
+                const to = setup.stages.find((s) => s.id === Number(v));
+                run(() => moveTask(task.id, Number(v)), undefined, to ? taskStageMoment(to.name, to.isDone) : undefined);
+              }} disabled={pending}>
                 <SelectTrigger id="task-move" className="w-full sm:w-64" aria-busy={pending || undefined}>
                   <SelectValue />
                 </SelectTrigger>

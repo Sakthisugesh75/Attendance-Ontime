@@ -22,9 +22,16 @@ const DEFAULT_PRIORITIES = [
 ];
 
 /** First use: To do → In progress → Review → Done, Low…Urgent and a General type. Safe to call on every request. */
+/** Set once the defaults are known to exist, so page views after the first skip the three counts. */
+let defaultsReady = false;
+
 export async function ensureTaskDefaults() {
+  if (defaultsReady) return;
   const [stages, priorities, types] = await Promise.all([prisma.taskStage.count(), prisma.taskPriority.count(), prisma.taskType.count()]);
-  if (stages && priorities && types) return;
+  if (stages && priorities && types) {
+    defaultsReady = true;
+    return;
+  }
   // skipDuplicates: two first requests at once must not fail on the unique names.
   await Promise.all([
     stages ? null : prisma.taskStage.createMany({ data: DEFAULT_STAGES, skipDuplicates: true }),

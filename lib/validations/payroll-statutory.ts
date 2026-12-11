@@ -10,10 +10,10 @@ import { z } from "zod";
  * Fund. HR should check them against the latest notifications each April.
  */
 
-const pct = (label: string) => z.coerce.number({ invalid_type_error: `Enter the ${label}` }).min(0, `The ${label} can't be negative`).max(100, `The ${label} can't be above 100`);
-const amount = (label: string) => z.coerce.number({ invalid_type_error: `Enter the ${label}` }).min(0, `The ${label} can't be negative`).max(1_00_00_00_000, `The ${label} is too large`);
-const nullableAmount = (label: string) => z.preprocess((v) => (v === "" || v === undefined ? null : v), amount(label).nullable()) as z.ZodType<number | null, z.ZodTypeDef, number | string | null>;
-const month = z.coerce.number().int().min(1).max(12);
+const pct = (label: string) => z.coerce.number<number>({ error: `Enter the ${label}` }).min(0, `The ${label} can't be negative`).max(100, `The ${label} can't be above 100`);
+const amount = (label: string) => z.coerce.number<number>({ error: `Enter the ${label}` }).min(0, `The ${label} can't be negative`).max(1_00_00_00_000, `The ${label} is too large`);
+const nullableAmount = (label: string) => z.preprocess((v) => (v === "" || v === undefined ? null : v), amount(label).nullable()) as z.ZodType<number | null, number | string | null>;
+const month = z.coerce.number<number>().int().min(1).max(12);
 
 /** Applies while the income is ≤ upTo (null = and above). */
 export const ptSlabSchema = z.object({ upTo: nullableAmount("slab limit"), amount: amount("amount") });
@@ -72,7 +72,7 @@ export const statutorySchema = z.object({
       tan: regNo("TAN", 10),
       ptNumber: regNo("professional tax number", 40),
     })
-    .default({}),
+    .prefault({}),
   pf: z.object({
     enabled: z.boolean(),
     employeeRate: pct("employee rate"),
@@ -85,7 +85,7 @@ export const statutorySchema = z.object({
     edliRate: pct("EDLI rate"),
     adminRate: pct("admin charge"),
     /** No pension share from this age (58) */
-    epsAgeLimit: z.coerce.number().int().min(0).max(100),
+    epsAgeLimit: z.coerce.number<number>().int().min(0).max(100),
     /** Labour Codes: when allowances are more than half of pay, the excess counts as wages */
     labourCodeWages: z.boolean(),
   }),
@@ -303,7 +303,7 @@ export const DEFAULT_STATUTORY: StatutoryRules = {
 
 // ---- A person's income-tax declarations --------------------------------------------
 
-const declAmount = (label: string) => z.preprocess((v) => (v === "" || v === null || v === undefined ? 0 : v), amount(label)) as z.ZodType<number, z.ZodTypeDef, number | string | null | undefined>;
+const declAmount = (label: string) => z.preprocess((v) => (v === "" || v === null || v === undefined ? 0 : v), amount(label)) as z.ZodType<number, number | string | null | undefined>;
 
 /** What a person declares for the year (yearly amounts). Rent, 80C, 80D and home loan count only in the old regime. */
 export const declarationsSchema = z.object({
@@ -339,7 +339,7 @@ export function readDeclarations(json: unknown): Declarations {
 export const statutoryPersonSchema = z.object({
   pfEnabled: z.boolean(),
   pfFullWage: z.boolean(),
-  vpfPercent: z.preprocess((v) => (v === "" || v === undefined ? null : v), pct("voluntary PF").nullable()) as z.ZodType<number | null, z.ZodTypeDef, number | string | null>,
+  vpfPercent: z.preprocess((v) => (v === "" || v === undefined ? null : v), pct("voluntary PF").nullable()) as z.ZodType<number | null, number | string | null>,
   esiEnabled: z.boolean(),
   ptEnabled: z.boolean(),
   lwfEnabled: z.boolean(),

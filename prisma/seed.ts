@@ -6,13 +6,14 @@
  * types + balances, dates of birth for some people, one pinned announcement, and demo punches for October and early November 2026. All people are fictional.
  */
 import bcrypt from "bcryptjs";
-import { PrismaClient, type HolidayType } from "@prisma/client";
+import type { HolidayType } from "@prisma/client";
+import { createPrisma } from "@/lib/prisma";
 import { SYSTEM_ROLES, type Permission } from "@/lib/access/permissions";
 import { closeDay } from "@/lib/attendance/service";
 import { isWeeklyOff, SATURDAY_POLICIES } from "@/lib/attendance/weekly-off";
 import { addDays, istAt, istDate, minutesToHhmm, ymdToDb } from "@/lib/time";
 
-const prisma = new PrismaClient();
+const prisma = createPrisma();
 
 const HOLIDAYS_2026: [string, string, HolidayType][] = [
   ["2026-01-01", "New Year's Day", "COMPANY"],

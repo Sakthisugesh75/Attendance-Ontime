@@ -7,12 +7,14 @@ import { toast } from "sonner";
 import { DrawerContent, drawerBody, drawerDescription, drawerFooter, drawerHeader, drawerTitle } from "@/components/requests/drawer";
 import { EmployeeCombobox, type EntryEmployee } from "@/components/requests/employee-combobox";
 import { Button } from "@/components/ui/button";
+import { showMoment } from "@/components/moments/moment-host";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
 import { saveTask } from "@/lib/actions/tasks";
+import { taskGivenMoment } from "@/lib/moments";
 import type { TaskRow, TaskSetup } from "@/lib/tasks/queries";
 import { addDays, istDate } from "@/lib/time";
 import { cn } from "@/lib/utils";
@@ -110,7 +112,10 @@ export function TaskSheet({
         const known = ["title", "description", "typeId", "priorityId", "assigneeId", "dueDate", "stageId"].includes(res.field ?? "") || shownFields.some((f) => res.field === `values.${f.id}`);
         return setErrors({ [known ? res.field! : "form"]: res.error });
       }
-      toast.success(res.message);
+      // A new task for someone else gets a moment; edits and tasks for yourself a plain toast.
+      const given = !task && assigneeId !== meId ? pickPeople.find((p) => p.id === assigneeId) : null;
+      if (given) showMoment(taskGivenMoment(given.name.split(" ")[0] ?? given.name));
+      else toast.success(res.message);
       onOpenChange(false);
       if (res.id) onSaved?.(res.id);
       router.refresh();

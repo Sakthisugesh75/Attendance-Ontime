@@ -18,12 +18,14 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { showMoment } from "@/components/moments/moment-host";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { decideRequests } from "@/lib/actions/requests";
+import { decisionMoment } from "@/lib/moments";
 import type { RequestRow } from "@/lib/requests";
 import { formatDate } from "@/lib/time";
 import { canDecideStep, waitingLabel, type ApproverLevel } from "@/lib/approval-flow";
@@ -175,7 +177,7 @@ export function ApprovalsView({
         toast.error(res.error);
         return;
       }
-      toast.success(res.message);
+      showMoment({ ...decisionMoment(true), title: res.message, body: res.failed.length ? "Some couldn't be approved; see the messages." : "Everyone will be told right away." });
       for (const f of res.failed) toast.error(`#${f.id}: ${f.error}`);
       setBulkOpen(false);
       setBulkComment("");

@@ -129,7 +129,7 @@ export const approvalParams = z.object({
   view: z.enum(["approvals", "mine"]).optional().catch(undefined),
   status: z.enum(["OPEN", "ALL", ...REQUEST_STATUSES]).catch("OPEN"),
   type: z.enum(["ALL", ...REQUEST_TYPES]).catch("ALL"),
-  employee: z.coerce.number().int().positive().optional().catch(undefined),
+  employee: z.coerce.number<number>().int().positive().optional().catch(undefined),
 });
 export type ApprovalParams = z.infer<typeof approvalParams>;
 

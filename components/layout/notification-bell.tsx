@@ -2,11 +2,13 @@
 
 import { Bell, CheckCheck } from "lucide-react";
 import Link from "next/link";
-import { useOptimistic, useState, useTransition } from "react";
+import { useEffect, useOptimistic, useRef, useState, useTransition } from "react";
+import { showMoment } from "@/components/moments/moment-host";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { markAllNotificationsRead, markNotificationRead } from "@/lib/actions/notifications";
+import { notificationMoment } from "@/lib/moments";
 import { cn } from "@/lib/utils";
 
 export interface BellItem {
@@ -25,6 +27,24 @@ export function NotificationBell({ items }: { items: BellItem[] }) {
   const [list, apply] = useOptimistic(items, (state, id: number | "all") => state.map((n) => (id === "all" || n.id === id ? { ...n, read: true } : n)));
   const unread = list.filter((n) => !n.read).length;
 
+  // Notifications that arrive while the page is open (live updates refresh the list): the bell
+  // swings, and good or important news (a decision, a new or finished task) gets a moment card.
+  // What was already there when the page opened stays quiet.
+  const seen = useRef<Set<number> | null>(null);
+  const [ringing, setRinging] = useState(false);
+  useEffect(() => {
+    if (!seen.current) {
+      seen.current = new Set(items.map((n) => n.id));
+      return;
+    }
+    const fresh = items.filter((n) => !n.read && !seen.current!.has(n.id));
+    items.forEach((n) => seen.current!.add(n.id));
+    if (!fresh.length) return;
+    setRinging(true);
+    const moment = fresh.map(notificationMoment).find(Boolean);
+    if (moment) showMoment(moment);
+  }, [items]);
+
   const read = (id: number | "all") =>
     start(async () => {
       apply(id);
@@ -35,7 +55,7 @@ export function NotificationBell({ items }: { items: BellItem[] }) {
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button variant="ghost" size="icon" className="relative" aria-label={unread ? `Notifications, ${unread} unread` : "Notifications"}>
-          <Bell />
+          <Bell className={cn(ringing && "origin-top animate-[ring_0.9s_ease-in-out]")} onAnimationEnd={() => setRinging(false)} />
           {unread > 0 && (
             <span aria-hidden className="absolute top-1 right-1 grid h-4 min-w-4 place-items-center rounded-full bg-danger px-1 text-[10px] leading-none font-semibold text-on-brand tabular-nums ring-2 ring-surface">
               {unread > 9 ? "9+" : unread}

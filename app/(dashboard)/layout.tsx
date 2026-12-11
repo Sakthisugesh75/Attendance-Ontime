@@ -3,6 +3,7 @@ import { AppSidebar } from "@/components/layout/app-sidebar";
 import { BottomNav } from "@/components/layout/bottom-nav";
 import { OfficeGate } from "@/components/layout/office-gate";
 import { LiveUpdates } from "@/components/layout/live-updates";
+import { WelcomeMoment } from "@/components/moments/session-moments";
 import { ReminderPopup } from "@/components/layout/reminder-popup";
 import { TopBar } from "@/components/layout/top-bar";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
@@ -50,6 +51,8 @@ export default async function DashboardLayout({ children }: { children: React.Re
         <ReminderPopup />
         {/* Bell, register and approvals stay current while the page is open. */}
         <LiveUpdates />
+        {/* Right after signing in: a greeting card (components/moments). */}
+        <WelcomeMoment firstName={user.name.split(" ")[0] ?? ""} />
       </SidebarInset>
     </SidebarProvider>
   );

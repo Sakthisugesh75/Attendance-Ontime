@@ -49,4 +49,4 @@ export function holidayDates(from: string, to?: string): string[] {
   return out;
 }
 
-export const holidayYearSchema = z.coerce.number().int().min(2000).max(2100);
+export const holidayYearSchema = z.coerce.number<number>().int().min(2000).max(2100);

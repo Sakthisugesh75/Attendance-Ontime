@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { NavLink } from "@/components/layout/nav-link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import {
@@ -81,10 +82,10 @@ export function AppSidebar({ company, logo, access, roleName }: { company: strin
                         tooltip={item.label}
                         className="relative h-11 rounded-full px-4 text-[14px] font-normal text-ink-2 transition-colors hover:bg-glass hover:text-ink data-[active=true]:bg-brand data-[active=true]:font-medium data-[active=true]:text-on-brand data-[active=true]:shadow-brand data-[active=true]:[&>svg]:text-on-brand data-[active=true]:hover:bg-brand data-[active=true]:hover:text-on-brand"
                       >
-                        <Link href={item.href}>
+                        <NavLink href={item.href}>
                           <item.icon />
                           <span>{item.label}</span>
-                        </Link>
+                        </NavLink>
                       </SidebarMenuButton>
                     </SidebarMenuItem>
                   );

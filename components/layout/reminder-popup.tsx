@@ -50,7 +50,25 @@ export function ReminderPopup() {
   const [items, setItems] = useState<Item[]>([]);
   const [busy, start] = useTransition();
   const primary = useRef<HTMLButtonElement>(null);
+  // The first check waits for the page to load and settle. A modal that opens while the page is
+  // still hydrating marks it aria-hidden, which React reports as a hydration mismatch.
+  const [ready, setReady] = useState(false);
 
+  useEffect(() => {
+    // Safari only recently gained requestIdleCallback: fall back to a short timer.
+    const hasIdle = typeof window.requestIdleCallback === "function";
+    let handle = 0;
+    const settle = () => {
+      handle = hasIdle ? window.requestIdleCallback(() => setReady(true), { timeout: 2000 }) : window.setTimeout(() => setReady(true), 300);
+    };
+    if (document.readyState === "complete") settle();
+    else window.addEventListener("load", settle, { once: true });
+    return () => {
+      window.removeEventListener("load", settle);
+      if (hasIdle) window.cancelIdleCallback(handle);
+      else window.clearTimeout(handle);
+    };
+  }, []);
 
   const check = useCallback(async () => {
     if (document.visibilityState !== "visible") return;
@@ -71,7 +89,7 @@ export function ReminderPopup() {
   }, []);
 
   useEffect(() => {
-    check();
+    if (!ready) return;
     const id = setInterval(check, POLL_MS);
     const onVisible = () => document.visibilityState === "visible" && check();
     const onPunch = () => setTimeout(check, 800);
@@ -84,10 +102,11 @@ export function ReminderPopup() {
       window.removeEventListener(PUNCH_EVENT, onPunch);
       window.removeEventListener(LIVE_NOTIFY_EVENT, check);
     };
-  }, [check]);
+  }, [ready, check]);
+  // The first check (once settled) and one per page change.
   useEffect(() => {
-    check();
-  }, [pathname, check]);
+    if (ready) check();
+  }, [ready, pathname, check]);
 
   const item = items[0];
   const nudge = item?.kind === "nudge" ? nudgeView(item.nudge, istDate()) : null;

@@ -43,14 +43,14 @@ export const assetSchema = z.object({
   category: z.string().trim().min(2, "Pick or type a category").max(60),
   serialNo: z.string().trim().max(100).default(""),
   purchaseDate: optionalYmd,
-  cost: z.union([z.coerce.number().min(0, "Cost can't be negative").max(1_00_00_000, "Cost is too large"), z.literal(""), z.null()]).transform((v) => (v === "" || v === null ? null : v)),
+  cost: z.union([z.coerce.number<number>().min(0, "Cost can't be negative").max(1_00_00_000, "Cost is too large"), z.literal(""), z.null()]).transform((v) => (v === "" || v === null ? null : v)),
   condition: z.enum(ASSET_CONDITIONS),
   notes: z.string().trim().max(1000).default(""),
 });
 export type AssetInput = z.input<typeof assetSchema>;
 
 export const assignSchema = z.object({
-  employeeId: z.coerce.number({ invalid_type_error: "Pick an employee" }).int().positive("Pick an employee"),
+  employeeId: z.coerce.number<number>({ error: "Pick an employee" }).int().positive("Pick an employee"),
   date: ymd,
   note: z.string().trim().max(500).default(""),
 });

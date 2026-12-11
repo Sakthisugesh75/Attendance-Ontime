@@ -13,7 +13,7 @@ const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick a date");
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use HH:MM");
 const minutes = (label: string, max = 1440) =>
   z.coerce
-    .number({ invalid_type_error: `Enter ${label}` })
+    .number<number>({ error: `Enter ${label}` })
     .int(`${label} must be whole minutes`)
     .min(0, `${label} can't be negative`)
     .max(max, `${label} is too large`);
@@ -45,15 +45,15 @@ export type ExportFormat = z.output<typeof exportFormatSchema>;
 export const geofenceSchema = z.object({
   enabled: z.boolean(),
   lat: z.coerce
-    .number({ invalid_type_error: "Enter a latitude" })
+    .number<number>({ error: "Enter a latitude" })
     .min(-90, "Latitude is between -90 and 90")
     .max(90, "Latitude is between -90 and 90"),
   lng: z.coerce
-    .number({ invalid_type_error: "Enter a longitude" })
+    .number<number>({ error: "Enter a longitude" })
     .min(-180, "Longitude is between -180 and 180")
     .max(180, "Longitude is between -180 and 180"),
   radiusMeters: z.coerce
-    .number({ invalid_type_error: "Enter a radius" })
+    .number<number>({ error: "Enter a radius" })
     .int("Whole metres only")
     .min(20, "At least 20 m")
     .max(5000, "At most 5,000 m"),
@@ -65,17 +65,17 @@ export const punchSchema = z.object({
 
 export const capsSchema = z.object({
   wfhPerMonth: z.coerce
-    .number({ invalid_type_error: "Enter a number" })
+    .number<number>({ error: "Enter a number" })
     .int("Whole days only")
     .min(0, "Can't be negative")
     .max(31, "At most 31"),
   permissionPerMonth: z.coerce
-    .number({ invalid_type_error: "Enter a number" })
+    .number<number>({ error: "Enter a number" })
     .int("Whole numbers only")
     .min(0, "Can't be negative")
     .max(31, "At most 31"),
   permissionMaxMinutes: z.coerce
-    .number({ invalid_type_error: "Enter minutes" })
+    .number<number>({ error: "Enter minutes" })
     .int("Whole minutes only")
     .min(15, "At least 15 minutes")
     .max(480, "At most 480 minutes"),
@@ -136,7 +136,7 @@ export type WeeklyOffInput = z.infer<typeof weeklyOffSchema>;
 /** A weekly-off policy for one department or designation ("company" = follow the company policy again). */
 export const groupWeeklyOffSchema = z.object({
   target: z.enum(["department", "designation"]),
-  targetId: z.coerce.number({ invalid_type_error: "Pick who it's for" }).int().positive("Pick who it's for"),
+  targetId: z.coerce.number<number>({ error: "Pick who it's for" }).int().positive("Pick who it's for"),
   mode: z.enum(["custom", "company"]),
   saturday: z.enum(SATURDAY_POLICY_KEYS as [SaturdayPolicy, ...SaturdayPolicy[]]),
   sundayOff: z.boolean(),
@@ -222,7 +222,7 @@ export const shiftDaySchema = z.object({
   fullDayMinutes: z.union([
     z.literal(""),
     z.coerce
-      .number()
+      .number<number>()
       .int("Whole minutes")
       .min(30, "At least 30 minutes")
       .max(1440),
@@ -328,7 +328,7 @@ export function groupShiftDays(
 
 const leaveDays = (label: string) =>
   z.coerce
-    .number({ invalid_type_error: `Enter ${label}` })
+    .number<number>({ error: `Enter ${label}` })
     .min(0, `${label} can't be negative`)
     .max(365, `${label} is too large`)
     .refine((n) => Number.isInteger(n * 2), "Use whole or half days");
@@ -363,12 +363,12 @@ export type LeaveTypeInput = z.input<typeof leaveTypeSchema>;
 /** A custom yearly quota: one leave type, for a designation ("role") or one employee. Form shape. */
 export const quotaRuleFormSchema = z.object({
   leaveTypeId: z.coerce
-    .number({ invalid_type_error: "Pick a leave type" })
+    .number<number>({ error: "Pick a leave type" })
     .int()
     .positive("Pick a leave type"),
   appliesTo: z.enum(["designation", "employee"]),
   targetId: z.coerce
-    .number({ invalid_type_error: "Pick who it's for" })
+    .number<number>({ error: "Pick who it's for" })
     .int()
     .positive("Pick who it's for"),
   yearlyQuota: leaveDays("Quota"),
@@ -382,7 +382,7 @@ export const quotaRuleSchema = quotaRuleFormSchema.transform((v) => ({
 }));
 export type QuotaRuleInput = z.infer<typeof quotaRuleFormSchema>;
 
-export const allocateYearSchema = z.coerce.number().int().min(2000).max(2100);
+export const allocateYearSchema = z.coerce.number<number>().int().min(2000).max(2100);
 
 /** What an employee gets for a leave type in a year, given last year's balance. */
 export function allocationFor(

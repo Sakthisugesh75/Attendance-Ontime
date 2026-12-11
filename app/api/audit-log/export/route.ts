@@ -13,7 +13,7 @@ import { formatDate, formatTime, istDate } from "@/lib/time";
 /**
  * The audit log for the current filters, in plain words: an Excel file by default (readable
  * columns, wrapped "What changed", frozen header and filters), or CSV with `?format=csv`.
- * Needs audit.view (middleware skips /api).
+ * Needs audit.view (the proxy skips /api).
  */
 export async function GET(req: NextRequest) {
   const res = await routeUser("audit.view");

@@ -6,7 +6,7 @@ import { STATES } from "@/lib/validations/payroll-statutory";
 const optionalNumber = (min: number, max: number, label: string) =>
   z.preprocess(
     (v) => (v === "" || v === null || v === undefined || (typeof v === "number" && Number.isNaN(v)) ? null : v),
-    z.coerce.number({ invalid_type_error: `Enter a ${label}` }).min(min, `${label[0]!.toUpperCase()}${label.slice(1)} is between ${min} and ${max}`).max(max, `${label[0]!.toUpperCase()}${label.slice(1)} is between ${min} and ${max}`).nullable(),
+    z.coerce.number<number>({ error: `Enter a ${label}` }).min(min, `${label[0]!.toUpperCase()}${label.slice(1)} is between ${min} and ${max}`).max(max, `${label[0]!.toUpperCase()}${label.slice(1)} is between ${min} and ${max}`).nullable(),
   );
 
 /** Settings → Branches: one office or site. Shared by the branch sheet (client) and the actions (server). */
@@ -24,7 +24,7 @@ export const branchSchema = z
     lng: optionalNumber(-180, 180, "longitude"),
     /** Indian state code (professional tax and Labour Welfare Fund follow it); empty = the company's default state */
     state: z.preprocess((v) => (v === "" || v === undefined ? null : v), z.string().refine((c) => c in STATES, "Pick a state from the list").nullable()),
-    radiusMeters: z.coerce.number({ invalid_type_error: "Enter the radius" }).int("Whole metres").min(20, "At least 20 m").max(5000, "At most 5,000 m"),
+    radiusMeters: z.coerce.number<number>({ error: "Enter the radius" }).int("Whole metres").min(20, "At least 20 m").max(5000, "At most 5,000 m"),
     /** The office Wi-Fi's public addresses (see lib/office-network.ts) */
     officeIps: z
       .string()

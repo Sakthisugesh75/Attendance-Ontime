@@ -17,29 +17,30 @@ import { SettingsNav } from "@/components/settings/settings-nav";
 import { ShiftsSection } from "@/components/settings/shifts-section";
 import { WorkingWeekSection } from "@/components/settings/working-week-section";
 import { can } from "@/lib/access/permissions";
-import { requirePermission } from "@/lib/session";
+import { requirePermission, type SessionUser } from "@/lib/session";
 import { SETTINGS_TABS, settingsTabSchema, type SettingsTab } from "@/lib/validations/settings";
-import { branchesData, companyData, phoneWebData, exportFormatData, reportFormsData, leaveTypesData, organisationData, policiesData, punchingData, shiftsData, workingWeekData } from "./data";
+import { branchesData, companyData, phoneWebData, phoneWebPeopleData, exportFormatData, reportFormsData, leaveTypesData, organisationData, policiesData, punchingData, shiftsData, workingWeekData } from "./data";
 
 export const metadata = { title: "Settings" };
 
 /** The stored Android app, including a file staff can't use, so Settings can say why, and each role's phone browser rule. */
-async function mobileApp() {
-  const [app, roles] = await Promise.all([androidApp({ includeBroken: true }), phoneWebData()]);
-  return { app, problem: app?.problem ?? null, roles };
+async function mobileApp(user: SessionUser) {
+  const [app, roles, people] = await Promise.all([androidApp({ includeBroken: true }), phoneWebData(), phoneWebPeopleData(user)]);
+  return { app, problem: app?.problem ?? null, roles, people };
 }
 
-async function Section({ tab, isSuperAdmin }: { tab: SettingsTab; isSuperAdmin: boolean }) {
+async function Section({ tab, user }: { tab: SettingsTab; user: SessionUser }) {
+  const { isSuperAdmin } = user;
   switch (tab) {
     case "report-forms":
       return <ReportFormsSection data={await reportFormsData()} />;
     case "exports":
       return <ExportFormatSection data={await exportFormatData()} />;
     case "mobile-app": {
-      const { app, problem, roles } = await mobileApp();
+      const { app, problem, roles, people } = await mobileApp(user);
       return (
         <div className="space-y-6 lg:space-y-8">
-          <PhoneWebCard roles={roles} isSuperAdmin={isSuperAdmin} />
+          <PhoneWebCard roles={roles} people={people} isSuperAdmin={isSuperAdmin} />
           <MobileAppSection app={app} problem={problem} />
         </div>
       );
@@ -80,7 +81,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
       <div className="grid gap-6 lg:grid-cols-[13.5rem_minmax(0,1fr)] lg:gap-8">
         <SettingsNav active={tab} only={full ? undefined : ["mobile-app"]} />
         <div key={tab} className="rise min-w-0">
-          <Section tab={tab} isSuperAdmin={user.isSuperAdmin} />
+          <Section tab={tab} user={user} />
         </div>
       </div>
     </div>

@@ -42,7 +42,7 @@ cPanel → **Setup Node.js App** → **Create application**:
 
 | Field | Value |
 |---|---|
-| Node.js version | **20** or **22** (the highest offered, ≥ 20) |
+| Node.js version | **22** (or the highest offered; at least 20.19, which Prisma 7 needs) |
 | Application mode | Production |
 | Application root | `attendance` |
 | Application URL | `attendance.bharatreselling.com` |
@@ -66,7 +66,7 @@ cPanel → **File Manager** → open `~/attendance`:
 cPanel → **Terminal** (or SSH). Paste the command you copied in step 3, then run:
 
 ```bash
-npm install                 # also generates the Prisma client for Linux
+npm install                 # also prepares the Prisma client (postinstall: prisma generate)
 npx prisma migrate deploy   # creates all tables
 npx prisma db seed          # demo company + admin/admin (wipes the database: run once only)
 ```

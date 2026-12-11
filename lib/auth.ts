@@ -6,7 +6,9 @@ import { loginSchema } from "@/lib/auth-schemas";
 import { clientIp } from "@/lib/client-ip";
 import { writeAudit } from "@/lib/audit";
 import { checkCredentials } from "@/lib/credentials";
+import { noticeRecoveryUse, refundRecoveryCode } from "@/lib/two-step";
 import { isAndroidPhoneBrowser } from "@/lib/phone-browser";
+import { appOnlyOnPhone } from "@/lib/phone-web";
 import { prisma } from "@/lib/prisma";
 
 declare module "next-auth" {
@@ -70,9 +72,16 @@ export class LockedLogin extends CredentialsSignin {
 export class RateLimited extends CredentialsSignin {
   code = "rate_limited";
 }
-/** The role must use the app on an Android phone (AccessRole.phoneWeb off). */
+/** This person must use the app on an Android phone (their own, department or role setting: lib/phone-web-rule.ts). */
 export class PhoneBrowserBlocked extends CredentialsSignin {
   code = "use_app";
+}
+/** Right password, and two-step sign-in is on: ask for the authenticator code. */
+export class TwoStepRequired extends CredentialsSignin {
+  code = "two_step";
+}
+export class BadTwoStepCode extends CredentialsSignin {
+  code = "bad_code";
 }
 
 
@@ -105,20 +114,25 @@ export const { handlers, auth, signIn, signOut, unstable_update } = NextAuth({
   },
   providers: [
     Credentials({
-      credentials: { identifier: {}, password: {}, remember: {} },
+      credentials: { identifier: {}, password: {}, remember: {}, code: {} },
       async authorize(raw, request) {
         const parsed = loginSchema.safeParse(raw);
         if (!parsed.success) throw new InvalidLogin();
-        const { identifier, password, remember } = parsed.data;
+        const { identifier, password, remember, code } = parsed.data;
 
-        const check = await checkCredentials(identifier, password, clientIp(request.headers) ?? "local");
-        if (!check.ok) throw check.code === "locked" ? new LockedLogin() : check.code === "rate_limited" ? new RateLimited() : new InvalidLogin();
+        const check = await checkCredentials(identifier, password, clientIp(request.headers) ?? "local", "web", code);
+        if (!check.ok) {
+          const errors = { locked: LockedLogin, rate_limited: RateLimited, two_step: TwoStepRequired, bad_code: BadTwoStepCode, invalid: InvalidLogin };
+          throw new errors[check.code]();
+        }
         const { user } = check;
-        // Roles told to use the app on their phone can't sign in from an Android phone's browser.
-        if (user.accessRole && !user.accessRole.phoneWeb && isAndroidPhoneBrowser(request.headers)) {
-          await writeAudit({ actorId: user.id, action: "LOGIN_FAILED", entity: "User", entityId: user.id, after: { reason: "phone browser not allowed for this role: use the app" }, ip: clientIp(request.headers) ?? null });
+        // People told to use the app on their phone can't sign in from an Android phone's browser.
+        if (isAndroidPhoneBrowser(request.headers) && (await appOnlyOnPhone(user.id))) {
+          await writeAudit({ actorId: user.id, action: "LOGIN_FAILED", entity: "User", entityId: user.id, after: { reason: "phone browser not allowed for this person: use the app" }, ip: clientIp(request.headers) ?? null });
+          if (check.twoStep?.via === "recovery" && code) await refundRecoveryCode(user.id, code);
           throw new PhoneBrowserBlocked();
         }
+        if (check.twoStep?.via === "recovery") await noticeRecoveryUse(user.id, check.twoStep.recoveryLeft);
 
         return {
           id: String(user.id),

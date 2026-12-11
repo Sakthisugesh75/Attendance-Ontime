@@ -27,13 +27,13 @@ export const MAX_CLAIM = 10_00_000;
 const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick a date");
 const money = (label: string) =>
   z.coerce
-    .number({ invalid_type_error: `Enter the ${label}` })
+    .number<number>({ error: `Enter the ${label}` })
     .positive(`Enter the ${label}`)
     .max(MAX_CLAIM, `The ${label} is too large`)
     .refine((n) => Math.abs(n * 100 - Math.round(n * 100)) < 1e-6, "Use at most 2 decimals");
 
 export const claimSchema = z.object({
-  categoryId: z.coerce.number({ invalid_type_error: "Pick a category" }).int().positive("Pick a category"),
+  categoryId: z.coerce.number<number>({ error: "Pick a category" }).int().positive("Pick a category"),
   expenseDate: ymd,
   amount: money("amount"),
   description: z.string().trim().min(3, "Say what it was for").max(1000, "Keep it under 1000 characters"),

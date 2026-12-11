@@ -92,6 +92,8 @@ export interface AccessUserRow {
   phones: string[];
   /** What the hardware check found for each phone, in the same order (lib/mobile/attestation.ts) */
   phoneChecks: string[];
+  /** Two-step sign-in (authenticator app) is on */
+  twoStep: boolean;
   mustChangePassword: boolean;
   lastLogin: string | null;
   lastLoginAgo: string | null;
@@ -127,6 +129,7 @@ function toRow(u: UserWithRole, now: Date, systemIds: Map<string, number>): Acce
     lockedUntil: u.lockedUntil && u.lockedUntil > now ? istStamp(u.lockedUntil) : null,
     phones: u.mobileDevices.map((d) => d.name),
     phoneChecks: u.mobileDevices.map((d) => (!d.publicKey ? `${d.name}: signed out (can sign in again on this phone)` : `${d.name}: ${d.keyVerified ? "verified" : "not verified"}. ${d.keyNote ?? ""}`.trim())),
+    twoStep: u.twoStepEnabledAt !== null,
     mustChangePassword: u.mustChangePassword,
     lastLogin: u.lastLoginAt ? istStamp(u.lastLoginAt) : null,
     lastLoginAgo: timeAgo(u.lastLoginAt, now),

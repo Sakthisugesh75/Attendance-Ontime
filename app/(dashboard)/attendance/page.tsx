@@ -1,13 +1,17 @@
-import { CircleCheck, CircleX, ClockAlert, Hourglass, Link2Off, Timer, TriangleAlert } from "lucide-react";
+import { CircleCheck, CircleX, Clock, ClockAlert, Hourglass, Link2Off, Timer, TriangleAlert } from "lucide-react";
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { MonthCalendar } from "@/components/attendance/month-calendar";
 import { StatCard } from "@/components/attendance/stat-card";
 import { StatusChip } from "@/components/attendance/status-chip";
+import { BalanceCards } from "@/components/requests/balance-cards";
+import { Button } from "@/components/ui/button";
 import { MonthSwitcher } from "@/components/layout/month-switcher";
 import { EmptyState, PageHeader, Panel } from "@/components/layout/page-header";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { CalendarDay } from "@/lib/attendance/dashboard";
 import { monthView } from "@/lib/attendance/service";
+import { getBalances } from "@/lib/requests";
 import { prisma } from "@/lib/prisma";
 import { hasPermission, requireUser, scopeEmployeeIds } from "@/lib/session";
 import { formatDate, formatDuration, formatTime, istDate, monthDates, monthLabel, WEEKDAYS, weekdayOf } from "@/lib/time";
@@ -52,7 +56,9 @@ export default async function AttendancePage({ searchParams }: { searchParams: P
   const employee = await prisma.employee.findFirst({ where: { id: employeeId, deletedAt: null }, select: { id: true, fullName: true, code: true } });
   if (!employee) notFound();
 
-  const days = await monthView(employee.id, monthDates(month));
+  const year = Number(month.slice(0, 4));
+  const [days, balances] = await Promise.all([monthView(employee.id, monthDates(month)), getBalances(employee.id, year)]);
+  const own = employee.id === user.employeeId;
   const calendar: CalendarDay[] = days.map((v) => ({
     date: v.date,
     status: v.status,
@@ -99,6 +105,27 @@ export default async function AttendancePage({ searchParams }: { searchParams: P
         <StatCard icon={Timer} label="Overtime" value={formatDuration(totals.overtime)} hint={monthLabel(month)} className="max-sm:col-span-2" />
       </div>
 
+      {balances.some((b) => b.allotted + b.carriedForward > 0 || b.used > 0 || b.pending > 0) && (
+        <section aria-labelledby="leave-balance" className="space-y-3">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="min-w-0">
+              <h2 id="leave-balance" className="text-title-2 text-ink">
+                Leave balance
+              </h2>
+              <p className="mt-0.5 text-body text-ink-2">
+                <span className="tabular-nums">{year}</span> · approved leave comes off by itself; pending requests are held until decided
+              </p>
+            </div>
+            {own && (
+              <Button size="sm" variant="outline" asChild>
+                <Link href="/requests?new=LEAVE">Apply for leave</Link>
+              </Button>
+            )}
+          </div>
+          <BalanceCards balances={balances} compact />
+        </section>
+      )}
+
       <MonthCalendar month={month} days={calendar} title="Calendar" canFix={employee.id === user.employeeId} />
 
       <Panel title="Day by day" description="Newest first" bodyClassName="p-0">
@@ -129,14 +156,7 @@ export default async function AttendancePage({ searchParams }: { searchParams: P
                       <div>
                         <dt className="text-caption text-ink-3">Out</dt>
                         <dd className="text-m-meta text-ink">
-                          {d.record?.punchOutAt ? (
-                            formatTime(d.record.punchOutAt)
-                          ) : (
-                            <span className="inline-flex items-center gap-1 font-medium text-danger">
-                              <TriangleAlert aria-hidden className="size-3.5" />
-                              Missing
-                            </span>
-                          )}
+                          {d.record?.punchOutAt ? formatTime(d.record.punchOutAt) : <OpenPunch today={d.date === today} />}
                         </dd>
                       </div>
                       <div>
@@ -184,10 +204,7 @@ export default async function AttendancePage({ searchParams }: { searchParams: P
                       {d.record?.punchOutAt ? (
                         formatTime(d.record.punchOutAt)
                       ) : d.record?.punchInAt ? (
-                        <span className="inline-flex items-center gap-1 font-medium text-danger">
-                          <TriangleAlert aria-hidden className="size-3.5" />
-                          Missing
-                        </span>
+                        <OpenPunch today={d.date === today} />
                       ) : (
                         <Dash />
                       )}
@@ -210,4 +227,21 @@ export default async function AttendancePage({ searchParams }: { searchParams: P
 /** Empty value in a table cell (DESIGN.md §4.2). */
 function Dash() {
   return <span className="text-ink-3">—</span>;
+}
+
+/** Punched in, not out: still at work today; a missing punch-out on any earlier day. */
+function OpenPunch({ today }: { today: boolean }) {
+  if (today)
+    return (
+      <span className="inline-flex items-center gap-1 font-medium text-ink-2">
+        <Clock aria-hidden className="size-3.5" />
+        At work
+      </span>
+    );
+  return (
+    <span className="inline-flex items-center gap-1 font-medium text-danger">
+      <TriangleAlert aria-hidden className="size-3.5" />
+      Missing
+    </span>
+  );
 }

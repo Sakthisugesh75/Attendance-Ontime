@@ -4,7 +4,8 @@ import { ArrowRight, Camera, Check, ChevronsRight, CircleAlert, CircleCheck, Loa
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
-import { toast } from "sonner";
+import { showMoment } from "@/components/moments/moment-host";
+import { punchInMoment, punchOutMoment } from "@/lib/moments";
 import { PUNCH_EVENT } from "@/components/layout/reminder-popup";
 import { Illustration } from "@/components/ui/illustration";
 import { punchIn, punchOut } from "@/lib/actions/punch";
@@ -232,7 +233,11 @@ export function PunchCard({
           setJustDone(kind === "IN" ? "IN" : "OUT");
           setConfirmed(`${res.message}, recorded at ${at} IST`);
           setTimeout(() => setJustDone(null), 2400);
-          toast.success(res.message, { description: `Recorded at ${formatTime(new Date())} IST` });
+          // The confirmation line above stays; the moment card marks the step (late, on time, done for today).
+          // Rounded to the nearest minute, as the server counts late minutes.
+          const stamp = new Date();
+          const nowAt = Math.round(istMinutes(stamp) + stamp.getSeconds() / 60);
+          showMoment(kind === "IN" ? punchInMoment(nowAt, today.shiftStart, lateMark) : punchOutMoment(inMin !== null ? Math.max(0, nowAt - inMin) : worked, target));
           window.dispatchEvent(new Event(PUNCH_EVENT));
           hapticTap();
           router.refresh();

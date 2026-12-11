@@ -204,7 +204,7 @@ export async function createRequest(form: FormData): Promise<RequestResult> {
 // ---- HR / manager: record on an employee's behalf ----------------------------
 
 const entrySchema = z.object({
-  employeeId: z.coerce.number().int().positive(),
+  employeeId: z.coerce.number<number>().int().positive(),
   approve: z.enum(["0", "1"]).default("1"),
 });
 

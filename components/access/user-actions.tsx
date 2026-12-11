@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, Ban, CircleAlert, KeyRound, Loader2, LogOut, MoreHorizontal, ShieldCheck, Smartphone, Unlock, UserCheck } from "lucide-react";
+import { Activity, Ban, CircleAlert, KeyRound, Loader2, LogOut, MoreHorizontal, ShieldCheck, ShieldOff, Smartphone, Unlock, UserCheck } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
@@ -19,7 +19,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { changeUserRole, resetUserPassword, resetUserPhone, setUserActive, signOutEverywhere, unlockUser, type AccessResult } from "@/lib/actions/access";
+import { changeUserRole, resetUserPassword, resetUserPhone, resetUserTwoStep, setUserActive, signOutEverywhere, unlockUser, type AccessResult } from "@/lib/actions/access";
 import type { RoleOption } from "@/lib/access/queries";
 import { userActionError, type SignInStatus, type UserOp } from "@/lib/validations/access";
 
@@ -32,6 +32,8 @@ export interface ActionTarget {
   roleId: number | null;
   /** Phones signed in to the mobile app */
   phones?: string[];
+  /** Two-step sign-in is on */
+  twoStep?: boolean;
 }
 
 export interface ActionActor {
@@ -39,7 +41,7 @@ export interface ActionActor {
   isSuperAdmin: boolean;
 }
 
-type Confirm = "disable" | "enable" | "unlock" | "reset" | "signout" | "phone";
+type Confirm = "disable" | "enable" | "unlock" | "reset" | "signout" | "phone" | "twostep";
 
 /**
  * Why `op` is unavailable in the UI, or null. Mirrors the server rules; the actions re-check
@@ -50,6 +52,12 @@ export function blockedReason(actor: ActionActor, target: ActionTarget, op: User
 }
 
 const COPY: Record<Confirm, { title: (n: string) => string; body: string; cta: string; destructive: boolean }> = {
+  twostep: {
+    title: (n) => `Turn off two-step sign-in for ${n}?`,
+    body: "Use this only when they've lost the phone with their authenticator app and their recovery codes. Their password alone will sign them in until they turn it on again themselves.",
+    cta: "Turn off two-step",
+    destructive: true,
+  },
   phone: {
     title: (n) => `Reset ${n}'s phone?`,
     body: "The app signs out on their current phone, so they can sign in on a new one. Use this when someone changes or loses their phone. Their password and website sign-in stay the same.",
@@ -111,6 +119,7 @@ export function UserActions({
       else if (c === "unlock") res = await unlockUser(user.id);
       else if (c === "reset") res = await resetUserPassword(user.id);
       else if (c === "phone") res = await resetUserPhone(user.id);
+      else if (c === "twostep") res = await resetUserTwoStep(user.id);
       else res = await signOutEverywhere(user.id);
       if (!res.ok) return setError(res.error);
       setConfirm(null);
@@ -150,6 +159,11 @@ export function UserActions({
       {!!user.phones?.length && (
         <DropdownMenuItem disabled={!can("phone")} onSelect={() => setConfirm("phone")}>
           <Smartphone /> Reset phone
+        </DropdownMenuItem>
+      )}
+      {user.twoStep && (
+        <DropdownMenuItem disabled={!can("twostep")} onSelect={() => setConfirm("twostep")}>
+          <ShieldOff /> Turn off two-step
         </DropdownMenuItem>
       )}
       {showActivityLink && (

@@ -1,12 +1,13 @@
 import { z } from "zod";
 
-/** At least 8 characters with a letter and a digit. */
+/** At least 8 characters with a letter and a digit; at most 72 bytes, all of which bcrypt reads (lib/password.ts). */
 export const newPasswordSchema = z
   .string()
   .min(8, "Use at least 8 characters")
-  .max(100, "Use at most 100 characters")
+  .max(72, "Use at most 72 characters")
   .regex(/[A-Za-z]/, "Include a letter")
-  .regex(/\d/, "Include a number");
+  .regex(/\d/, "Include a number")
+  .refine((v) => new TextEncoder().encode(v).length <= 72, "Too long: use at most 72 letters and numbers (symbols count extra)");
 
 export const changePasswordSchema = z
   .object({

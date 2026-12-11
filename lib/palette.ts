@@ -81,7 +81,7 @@ export interface Crumb {
 /** Labels for detail pages under a NAV item ("/employees/12" -> "Profile"). */
 const DETAIL_LABEL: Record<string, string> = { "/employees": "Profile", "/import": "Review" };
 /** Pages that aren't in the sidebar. */
-const EXTRA_PAGES: Record<string, string> = { "/notifications": "Notifications", "/change-password": "Change password" };
+const EXTRA_PAGES: Record<string, string> = { "/notifications": "Notifications", "/change-password": "Change password", "/security": "Sign-in security" };
 
 /**
  * Breadcrumb trail for a pathname: "Section › Page" for sidebar pages and

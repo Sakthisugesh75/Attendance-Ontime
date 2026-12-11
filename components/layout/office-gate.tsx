@@ -56,7 +56,7 @@ export function OfficeGate({ outside, roleName }: { outside: boolean; roleName: 
           setStatus({ kind: "idle" });
           if (res.changed || outside) router.refresh();
         } else {
-          setStatus({ kind: "message", text: res.message, tone: res.reason === "rough" ? "danger" : "info" });
+          setStatus({ kind: "message", text: res.message, tone: res.reason === "rough" || res.reason === "mocked" ? "danger" : "info" });
           if (res.changed) router.refresh();
         }
       } catch (e) {

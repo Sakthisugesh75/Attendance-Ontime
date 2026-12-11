@@ -17,11 +17,13 @@ const locationSchema = z.object({
   lat: z.number().min(-90).max(90),
   lng: z.number().min(-180).max(180),
   accuracy: z.number().min(0).max(100_000),
+  /** The phone reports the location came from a fake-location app (same flag the punch check refuses). */
+  mocked: z.boolean().optional(),
 });
 
 export type OfficeCheckResult =
   | { ok: true; atOffice: true; branch: string | null; changed: boolean }
-  | { ok: true; atOffice: false; reason: "far" | "rough" | "network-only"; message: string; changed: boolean }
+  | { ok: true; atOffice: false; reason: "far" | "rough" | "network-only" | "mocked"; message: string; changed: boolean }
   | { ok: true; free: true }
   | { ok: false; error: string };
 
@@ -44,6 +46,15 @@ export async function reportOfficeLocation(input: unknown): Promise<OfficeCheckR
     const loc = parsed.data;
     const now = new Date();
     const wasIn = user.office.mode === "office";
+
+    // A fake-location app can't open the office-only parts. The punch check refuses the same flag
+    // (app/api/mobile/v1/punch); here it also drops the person back to self-service right away.
+    if (loc.mocked) {
+      await prisma.user.update({ where: { id: user.id }, data: { officeCheckedAt: now, officeOkUntil: null } });
+      await writeAudit({ actorId: user.id, action: "OFFICE_REFUSED", entity: "User", entityId: user.id, after: { reason: "fake location app" } });
+      return { ok: true, atOffice: false, reason: "mocked", message: "Your phone is using a fake location app. Turn it off in Developer options, then check again.", changed: wasIn };
+    }
+
     const offices = await officesFor(user.employeeId);
     // Only the location here: being on the office Wi-Fi already counts before this is called.
     const placed = loc.accuracy <= MAX_ACCURACY_M ? placeAt(null, loc, offices) : null;

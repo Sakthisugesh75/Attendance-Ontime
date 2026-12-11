@@ -25,7 +25,7 @@ export const auditParamsSchema = z.object({
   entity: z.string().trim().max(50).optional().catch(undefined),
   action: z.string().trim().max(50).optional().catch(undefined),
   q: z.string().trim().max(100).optional().catch(undefined),
-  page: z.coerce.number().int().min(1).max(100_000).catch(1).default(1),
+  page: z.coerce.number<number>().int().min(1).max(100_000).catch(1).default(1),
 });
 
 export type AuditParams = z.infer<typeof auditParamsSchema>;

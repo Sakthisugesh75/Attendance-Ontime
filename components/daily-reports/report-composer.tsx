@@ -7,11 +7,13 @@ import { useEffect, useRef, useState, useTransition } from "react";
 import { Controller, useFieldArray, useForm, useWatch, type FieldPath } from "react-hook-form";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { showMoment } from "@/components/moments/moment-host";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { saveDailyReport } from "@/lib/actions/daily-reports";
+import { reportMoment } from "@/lib/moments";
 import type { DayHint, ReportRow } from "@/lib/daily-reports";
 import { pick } from "@/lib/nudge-copy";
 import { formatDate, formatDuration, WEEKDAYS, weekdayOf } from "@/lib/time";
@@ -205,7 +207,8 @@ export function ReportComposer({
         else toast.error(res.error);
         return;
       }
-      toast.success(res.message, { description: formatDate(date) });
+      // The thank-you card below throws the confetti, so the moment card itself stays calm.
+      showMoment({ ...reportMoment(0), body: `${formatDate(date)} · thanks for keeping everyone in the loop.`, confetti: false });
       navigator.vibrate?.(30);
       // The thank-you card that replaces the form celebrates once.
       markJustSent(date);

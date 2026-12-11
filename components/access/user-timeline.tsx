@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronLeft, ChevronRight, History, KeyRound, LogIn, LogOut, ShieldAlert, ShieldCheck } from "lucide-react";
+import { ChevronLeft, ChevronRight, History, KeyRound, LogIn, LogOut, ShieldAlert, ShieldCheck, ShieldOff } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { AuditDiff } from "@/components/audit/audit-diff";
@@ -19,6 +19,10 @@ const ICON: Record<string, typeof LogIn> = {
   USER_ROLE: ShieldCheck,
   PASSWORD_RESET_BY_ADMIN: KeyRound,
   SIGN_OUT_EVERYWHERE: LogOut,
+  TWO_STEP_ON: ShieldCheck,
+  TWO_STEP_OFF: ShieldOff,
+  TWO_STEP_RECOVERY_CODES: KeyRound,
+  TWO_STEP_RESET_BY_ADMIN: ShieldOff,
 };
 
 function Entry({ e }: { e: TimelineEntry }) {

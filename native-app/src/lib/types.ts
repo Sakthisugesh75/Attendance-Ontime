@@ -45,6 +45,8 @@ export interface Me {
   canApprove: boolean;
   /** False: the website is turned off in phone browsers for this role (use those pages on a computer). Missing on older servers = true. */
   phoneWeb?: boolean;
+  /** Two-step sign-in (admins). Missing on older servers. */
+  twoStep?: { eligible: boolean; on: boolean };
   office: OfficeState;
   modules: Module[];
   company: { name: string; logoUrl: string | null };
@@ -238,4 +240,4 @@ export interface NotificationRow {
   createdAt: string;
 }
 
-export type ApiErrorCode = "unauthorized" | "must_change_password" | "forbidden" | "invalid" | "not_found" | "rate_limited" | "other_device" | "locked" | "server" | "network" | "update_required";
+export type ApiErrorCode = "unauthorized" | "must_change_password" | "forbidden" | "invalid" | "not_found" | "rate_limited" | "other_device" | "locked" | "server" | "network" | "update_required" | "two_step" | "bad_code";

@@ -30,9 +30,9 @@ function takeJustSent(date: string): boolean {
 /** Confetti only in the app's own colours (DESIGN.md): butter, the canvas lights and ink. */
 const COLORS = ["var(--ad-mint)", "var(--ad-canvas-glow)", "var(--ad-glow-2)", "var(--ad-glow-3)", "var(--ad-brand)"];
 
-type Piece = { id: number; x: number; y: number; r: number; d: number; color: string; w: number; h: number; round: boolean };
+export type Piece = { id: number; x: number; y: number; r: number; d: number; color: string; w: number; h: number; round: boolean };
 
-function burst(count: number, spread: number, seed: number): Piece[] {
+export function burst(count: number, spread: number, seed: number): Piece[] {
   return Array.from({ length: count }, (_, i) => {
     const angle = (Math.PI * 2 * i) / count + Math.random() * 0.5;
     const dist = spread * (0.55 + Math.random() * 0.6);

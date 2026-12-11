@@ -147,15 +147,15 @@ export function fieldValueText(kind: FieldKind, value: FieldValue | undefined): 
 
 /** "", undefined and null all mean "none". */
 const blankToNull = (v: unknown) => (v === "" || v === undefined ? null : v);
-const optionalId = (msg: string) => z.preprocess(blankToNull, z.coerce.number({ invalid_type_error: msg }).int(msg).positive(msg).nullable()) as z.ZodType<number | null, z.ZodTypeDef, number | string | null | undefined>;
-const optionalYmd = z.preprocess(blankToNull, z.string({ invalid_type_error: "Pick a valid date" }).refine(isYmd, "Pick a valid date").nullable()) as z.ZodType<string | null, z.ZodTypeDef, string | null | undefined>;
+const optionalId = (msg: string) => z.preprocess(blankToNull, z.coerce.number<number>({ error: msg }).int(msg).positive(msg).nullable()) as z.ZodType<number | null, number | string | null | undefined>;
+const optionalYmd = z.preprocess(blankToNull, z.string({ error: "Pick a valid date" }).refine(isYmd, "Pick a valid date").nullable()) as z.ZodType<string | null, string | null | undefined>;
 /** Days after the task is given (0–365), or none. */
 const optionalDays = z.preprocess(
   blankToNull,
-  z.coerce.number({ invalid_type_error: "Enter a number of days" }).int("Use whole days").min(0, "Use 0 or more days").max(365, "Use at most 365 days").nullable(),
-) as z.ZodType<number | null, z.ZodTypeDef, number | string | null | undefined>;
+  z.coerce.number<number>({ error: "Enter a number of days" }).int("Use whole days").min(0, "Use 0 or more days").max(365, "Use at most 365 days").nullable(),
+) as z.ZodType<number | null, number | string | null | undefined>;
 const title = z
-  .string({ required_error: "Give the task a title" })
+  .string({ error: "Give the task a title" })
   .trim()
   .min(3, "Give the task a title of at least 3 characters")
   .max(200, "Keep the title under 200 characters");
@@ -165,7 +165,7 @@ const description = z
   .max(5000, "Keep the description under 5,000 characters")
   .nullish()
   .transform((v) => v || null);
-const values = z.record(z.unknown()).nullish().transform((v) => v ?? {});
+const values = z.record(z.string(), z.unknown()).nullish().transform((v) => v ?? {});
 
 export const taskSchema = z.object({
   title,
@@ -173,14 +173,14 @@ export const taskSchema = z.object({
   typeId: optionalId("Pick a task type"),
   priorityId: optionalId("Pick a priority"),
   stageId: optionalId("Pick a stage"),
-  assigneeId: z.coerce.number({ required_error: "Pick who does it", invalid_type_error: "Pick who does it" }).int().positive("Pick who does it"),
+  assigneeId: z.coerce.number<number>({ error: "Pick who does it" }).int().positive("Pick who does it"),
   dueDate: optionalYmd,
   values,
 });
 export type TaskInput = z.input<typeof taskSchema>;
 
 export const commentSchema = z
-  .string({ required_error: "Write a comment" })
+  .string({ error: "Write a comment" })
   .trim()
   .min(1, "Write a comment")
   .max(2000, "Keep the comment under 2,000 characters");
@@ -188,30 +188,30 @@ export const commentSchema = z
 // ---- Setup forms (tasks.manage) ------------------------------------------------------
 
 export const stageSchema = z.object({
-  name: z.string({ required_error: "Enter a name" }).trim().min(2, "Enter a name").max(40, "Keep the name under 40 characters"),
+  name: z.string({ error: "Enter a name" }).trim().min(2, "Enter a name").max(40, "Keep the name under 40 characters"),
   isDone: z.boolean(),
   isActive: z.boolean(),
 });
 export type StageInput = z.input<typeof stageSchema>;
 
 export const typeSchema = z.object({
-  name: z.string({ required_error: "Enter a name" }).trim().min(2, "Enter a name").max(60, "Keep the name under 60 characters"),
+  name: z.string({ error: "Enter a name" }).trim().min(2, "Enter a name").max(60, "Keep the name under 60 characters"),
   isActive: z.boolean(),
 });
 export type TypeInput = z.input<typeof typeSchema>;
 
 export const prioritySchema = z.object({
-  name: z.string({ required_error: "Enter a name" }).trim().min(2, "Enter a name").max(30, "Keep the name under 30 characters"),
+  name: z.string({ error: "Enter a name" }).trim().min(2, "Enter a name").max(30, "Keep the name under 30 characters"),
   dueInDays: optionalDays,
-  tone: z.enum(TASK_TONES, { required_error: "Pick a colour", invalid_type_error: "Pick a colour" }),
+  tone: z.enum(TASK_TONES, { error: "Pick a colour" }),
   isActive: z.boolean(),
 });
 export type PriorityInput = z.input<typeof prioritySchema>;
 
 export const fieldSchema = z
   .object({
-    label: z.string({ required_error: "Enter a label" }).trim().min(2, "Enter a label").max(60, "Keep the label under 60 characters"),
-    kind: z.enum(FIELD_KINDS, { required_error: "Pick a kind", invalid_type_error: "Pick a kind" }),
+    label: z.string({ error: "Enter a label" }).trim().min(2, "Enter a label").max(60, "Keep the label under 60 characters"),
+    kind: z.enum(FIELD_KINDS, { error: "Pick a kind" }),
     options: z.array(z.string().trim().min(1).max(60, "Keep each choice under 60 characters")).max(30, "Use at most 30 choices").default([]),
     required: z.boolean(),
     typeId: optionalId("Pick a task type"),
@@ -235,12 +235,12 @@ export const recurrenceSchema = z
     description,
     typeId: optionalId("Pick a task type"),
     priorityId: optionalId("Pick a priority"),
-    assigneeId: z.coerce.number({ required_error: "Pick who does it", invalid_type_error: "Pick who does it" }).int().positive("Pick who does it"),
-    frequency: z.enum(FREQUENCIES, { required_error: "Pick how often", invalid_type_error: "Pick how often" }),
-    weekday: z.coerce.number().int().min(0).max(6).nullish(),
-    dayOfMonth: z.coerce.number().int().min(1).max(31).nullish(),
+    assigneeId: z.coerce.number<number>({ error: "Pick who does it" }).int().positive("Pick who does it"),
+    frequency: z.enum(FREQUENCIES, { error: "Pick how often" }),
+    weekday: z.coerce.number<number>().int().min(0).max(6).nullish(),
+    dayOfMonth: z.coerce.number<number>().int().min(1).max(31).nullish(),
     dueInDays: optionalDays,
-    startOn: z.string({ required_error: "Pick a start date" }).refine(isYmd, "Pick a start date"),
+    startOn: z.string({ error: "Pick a start date" }).refine(isYmd, "Pick a start date"),
     values,
   })
   .superRefine((v, ctx) => {
@@ -259,12 +259,12 @@ export type RecurrenceInput = z.input<typeof recurrenceSchema>;
 export const TASK_VIEWS = ["mine", "given", "team", "recurring", "setup"] as const;
 export type TaskView = (typeof TASK_VIEWS)[number];
 
-const idParam = z.coerce.number().int().positive().optional().catch(undefined);
+const idParam = z.coerce.number<number>().int().positive().optional().catch(undefined);
 
 export const taskListParams = z.object({
   view: z.enum(TASK_VIEWS).catch("mine"),
   /** undefined = open tasks plus those finished in the last 14 days; "all"; or a stage id */
-  stage: z.union([z.literal("all"), z.coerce.number().int().positive()]).optional().catch(undefined),
+  stage: z.union([z.literal("all"), z.coerce.number<number>().int().positive()]).optional().catch(undefined),
   priority: idParam,
   type: idParam,
   due: z.enum(["overdue", "today", "week"]).optional().catch(undefined),

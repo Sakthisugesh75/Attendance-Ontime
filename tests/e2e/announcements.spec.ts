@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { createPrisma } from "../../lib/prisma";
 import { expect, test, type Page } from "@playwright/test";
 import { E2E_DATABASE_URL } from "../../playwright.config";
 
@@ -27,7 +27,7 @@ test.describe.configure({ mode: "serial" });
 // Posting with "Notify everyone" gives every demo user an announcement pop-up. Clear them so
 // the specs that run afterwards start without a pop-up in the way.
 test.afterEach(async () => {
-  const db = new PrismaClient({ datasources: { db: { url: E2E_DATABASE_URL } } });
+  const db = createPrisma(E2E_DATABASE_URL);
   await db.notification.updateMany({ where: { link: "/announcements" }, data: { popup: false } });
   await db.$disconnect();
 });

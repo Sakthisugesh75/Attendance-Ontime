@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { canAny, type Permission } from "@/lib/access/permissions";
 import { auth } from "@/lib/auth";
+import { contentSecurityPolicy, newNonce } from "@/lib/csp";
 import { isAndroidPhoneBrowser } from "@/lib/phone-browser";
+import { appOnlyOnPhone } from "@/lib/phone-web";
 import { prisma } from "@/lib/prisma";
 
 const PUBLIC = ["/login", "/forgot-password", "/reset-password"];
@@ -33,31 +35,40 @@ async function sessionStillValid(id: string, sessionVersion: number | undefined)
   return !!row && row.isActive && row.sessionVersion === (sessionVersion ?? 0);
 }
 
-/** The signed-in person's role says: on a phone, use the app (AccessRole.phoneWeb off). */
-async function phoneBlocked(id: string): Promise<boolean> {
-  const row = await prisma.user.findUnique({ where: { id: Number(id) }, select: { accessRole: { select: { phoneWeb: true } } } });
-  return row?.accessRole?.phoneWeb === false;
-}
+/** The signed-in person must use the app on a phone (their own, department or role setting). */
+const phoneBlocked = (id: string) => appOnlyOnPhone(Number(id));
 
 export default auth(async (req) => {
   const { pathname, search } = req.nextUrl;
-  if (OPEN.includes(pathname)) return NextResponse.next();
+  // Every page answer carries a Content-Security-Policy with a fresh nonce (lib/csp.ts). The nonce
+  // also travels on the request, where Next.js and the root layout pick it up for their scripts.
+  const nonce = newNonce();
+  const csp = contentSecurityPolicy(nonce);
+  const pass = () => {
+    const headers = new Headers(req.headers);
+    headers.set("x-nonce", nonce);
+    headers.set("Content-Security-Policy", csp);
+    const res = NextResponse.next({ request: { headers } });
+    res.headers.set("Content-Security-Policy", csp);
+    return res;
+  };
+  if (OPEN.includes(pathname)) return pass();
   const user = req.auth?.user;
   const isPublic = PUBLIC.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 
   if (!user) {
-    if (isPublic) return NextResponse.next();
+    if (isPublic) return pass();
     const url = new URL("/login", req.nextUrl);
     if (pathname !== "/") url.searchParams.set("next", pathname + search);
     return NextResponse.redirect(url);
   }
 
-  // Roles that must use the app on an Android phone: every page of the website goes to /app, which
+  // People who must use the app on an Android phone: every page of the website goes to /app, which
   // explains it, offers the app and a way to sign out. Only phone browsers pay for this query.
   if (isAndroidPhoneBrowser(req.headers) && (await phoneBlocked(user.id))) return NextResponse.redirect(new URL("/app?blocked=phone", req.nextUrl));
 
   // A revoked session may still use the sign-in pages (checked first so no redirect can loop).
-  if (isPublic && !(await sessionStillValid(user.id, user.sessionVersion))) return NextResponse.next();
+  if (isPublic && !(await sessionStillValid(user.id, user.sessionVersion))) return pass();
   if (user.mustChangePassword && pathname !== "/change-password") {
     return NextResponse.redirect(new URL("/change-password", req.nextUrl));
   }
@@ -65,11 +76,10 @@ export default auth(async (req) => {
 
   const rule = PERMISSION_PAGES.find((r) => pathname === r.prefix || pathname.startsWith(`${r.prefix}/`));
   if (rule && !canAny({ isSuperAdmin: !!user.isSuperAdmin, permissions: user.permissions ?? [] }, ...rule.perms)) return NextResponse.redirect(new URL("/dashboard", req.nextUrl));
-  return NextResponse.next();
+  return pass();
 });
 
 export const config = {
-  runtime: "nodejs",
   // Skip API routes (they check auth themselves), Next internals and static/PWA files.
   matcher: ["/((?!api|_next/static|_next/image|favicon.ico|manifest.webmanifest|sw.js|icons|offline|.*\\.(?:png|svg|jpg|ico|webp)$).*)"],
 };

@@ -36,9 +36,9 @@ export type UserStatusFilter = (typeof USER_STATUSES)[number];
 export const accessParamsSchema = z.object({
   tab: z.enum(ACCESS_TABS).catch("roles"),
   q: z.string().trim().max(100).catch(""),
-  role: z.coerce.number().int().positive().optional().catch(undefined),
+  role: z.coerce.number<number>().int().positive().optional().catch(undefined),
   status: z.enum(USER_STATUSES).optional().catch(undefined),
-  page: z.coerce.number().int().min(1).max(10_000).catch(1),
+  page: z.coerce.number<number>().int().min(1).max(10_000).catch(1),
 });
 export type AccessParams = z.infer<typeof accessParamsSchema>;
 
@@ -185,7 +185,7 @@ export function roleDeleteError(
   return null;
 }
 
-export type UserOp = "role" | "disable" | "enable" | "unlock" | "reset" | "signout" | "phone";
+export type UserOp = "role" | "disable" | "enable" | "unlock" | "reset" | "signout" | "phone" | "twostep";
 
 export interface GuardTarget {
   id: number;
@@ -198,6 +198,7 @@ const SELF_MESSAGE: Partial<Record<UserOp, string>> = {
   disable: "You can't disable your own sign-in.",
   signout: "You can't sign yourself out everywhere from here. Use Sign out instead.",
   reset: "Use Change password to change your own password.",
+  twostep: "Turn off your own two-step sign-in from Sign-in security.",
 };
 
 /**
@@ -236,6 +237,10 @@ export const ACTIVITY_LABEL: Record<string, string> = {
   PASSWORD_RESET_BY_ADMIN: "Password reset by an admin",
   SIGN_OUT_EVERYWHERE: "Signed out everywhere",
   MOBILE_PHONE_RESET: "Phone reset by an admin",
+  TWO_STEP_ON: "Turned on two-step sign-in",
+  TWO_STEP_OFF: "Turned off two-step sign-in",
+  TWO_STEP_RECOVERY_CODES: "Made new recovery codes",
+  TWO_STEP_RESET_BY_ADMIN: "Two-step sign-in turned off by an admin",
 };
 
 export const SIGN_IN_ACTIONS = ["LOGIN", "LOGOUT", "LOGIN_FAILED", "LOCKED"] as const;

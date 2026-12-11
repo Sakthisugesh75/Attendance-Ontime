@@ -262,3 +262,83 @@
 @media (prefers-reduced-motion: reduce) {
   .art-float { animation: none; }
 }
+
+/* Moments (components/moments): the card springs in and slips away; each picture has its own entrance. */
+@keyframes moment-in {
+  0% { opacity: 0; transform: translateY(-18px) scale(0.94); }
+  60% { opacity: 1; transform: translateY(3px) scale(1.01); }
+  100% { opacity: 1; transform: none; }
+}
+@keyframes moment-out {
+  to { opacity: 0; transform: translateY(-14px) scale(0.97); }
+}
+/* The words follow the card a beat later. */
+@keyframes moment-text {
+  from { opacity: 0; transform: translateX(-6px); }
+}
+/* The tint behind the picture breathes once, then rests. */
+@keyframes moment-halo {
+  0% { transform: scale(0.4); opacity: 0; }
+  45% { transform: scale(1.12); opacity: 0.95; }
+  100% { transform: scale(1); opacity: 0.75; }
+}
+@keyframes moment-bar {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+/* Hello: a wave from the wrist. */
+@keyframes moment-wave {
+  0% { transform: scale(0.4) rotate(0); opacity: 0; }
+  25% { transform: scale(1.08) rotate(0); opacity: 1; }
+  40% { transform: rotate(18deg); }
+  55% { transform: rotate(-10deg); }
+  70% { transform: rotate(14deg); }
+  85% { transform: rotate(-4deg); }
+  100% { transform: none; }
+}
+/* Goodbye: drifts down from above and settles. */
+@keyframes moment-drift {
+  0% { transform: translateY(-14px) rotate(-12deg); opacity: 0; }
+  100% { transform: none; opacity: 1; }
+}
+/* Late: the snail takes its time crossing in. */
+@keyframes moment-crawl {
+  0% { transform: translateX(-26px); opacity: 0; }
+  30% { opacity: 1; }
+  70% { transform: translateX(3px); }
+  100% { transform: none; }
+}
+/* Early: lifts off and lands. */
+@keyframes moment-launch {
+  0% { transform: translate(-10px, 16px) rotate(20deg) scale(0.6); opacity: 0; }
+  60% { transform: translate(3px, -6px) rotate(-6deg) scale(1.08); opacity: 1; }
+  100% { transform: none; }
+}
+/* Calm news: fades up without a bounce. */
+@keyframes moment-settle {
+  from { transform: translateY(8px) scale(0.92); opacity: 0; }
+}
+/* A new task or note: drops in and bounces twice. */
+@keyframes moment-drop {
+  0% { transform: translateY(-26px); opacity: 0; }
+  45% { transform: translateY(0); opacity: 1; }
+  62% { transform: translateY(-7px); }
+  78% { transform: translateY(0); }
+  88% { transform: translateY(-2px); }
+  100% { transform: none; }
+}
+.moment-in { animation: moment-in 0.45s cubic-bezier(0.2, 0.9, 0.3, 1.2) both; }
+.moment-out { animation: moment-out 0.2s cubic-bezier(0.4, 0, 1, 1) forwards; }
+.moment-text { animation: moment-text 0.35s cubic-bezier(0.2, 0.7, 0.2, 1) 0.12s both; }
+.moment-halo { animation: moment-halo 0.7s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.moment-bar { animation-name: moment-bar; animation-timing-function: linear; animation-fill-mode: forwards; }
+.moment-wave { transform-origin: 70% 80%; animation: moment-wave 1.1s ease-in-out both; }
+.moment-drift { animation: moment-drift 0.7s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.moment-crawl { animation: moment-crawl 1.3s cubic-bezier(0.3, 0.6, 0.3, 1) both; }
+.moment-launch { animation: moment-launch 0.8s cubic-bezier(0.2, 0.8, 0.3, 1.1) both; }
+.moment-settle { animation: moment-settle 0.45s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.moment-drop { animation: moment-drop 0.9s cubic-bezier(0.3, 0.7, 0.3, 1) both; }
+@media (prefers-reduced-motion: reduce) {
+  .moment-in, .moment-out, .moment-text, .moment-halo, .moment-wave, .moment-drift, .moment-crawl, .moment-launch, .moment-settle, .moment-drop { animation: none; }
+  .moment-bar { display: none; }
+}

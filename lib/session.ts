@@ -11,6 +11,7 @@ import { limitToBranches } from "@/lib/branch-rules";
 import { auth } from "@/lib/auth";
 import { bearerClaims } from "@/lib/mobile/devices";
 import { isAndroidPhoneBrowser } from "@/lib/phone-browser";
+import { websiteOnPhoneFor } from "@/lib/phone-web";
 import { prisma } from "@/lib/prisma";
 import { appRequest } from "@/lib/request-scope";
 
@@ -54,13 +55,14 @@ const currentUser = cache(async (): Promise<(SessionUser & { mustChangePassword:
     where: { id: who.userId },
     include: {
       accessRole: { include: { branches: { select: { branchId: true } } } },
-      employee: { select: { id: true, fullName: true, deletedAt: true, reportRequired: true, remoteAllowedUntil: true } },
+      employee: { select: { id: true, fullName: true, deletedAt: true, reportRequired: true, remoteAllowedUntil: true, phoneWeb: true, department: { select: { phoneWeb: true } } } },
     },
   });
   if (!row || !row.isActive || row.sessionVersion !== who.sessionVersion) return null;
-  // Roles that must use the app on an Android phone: a website session from a phone browser is not valid
-  // (the middleware sends those pages to /app; this also closes server actions and API routes).
-  if (who.via === "web" && row.accessRole && !row.accessRole.phoneWeb && isAndroidPhoneBrowser(await requestHeaders())) return null;
+  // People who must use the app on an Android phone (own, department or role setting): a website
+  // session from a phone browser is not valid (the proxy sends those pages to /app; this also
+  // closes server actions and API routes).
+  if (who.via === "web" && isAndroidPhoneBrowser(await requestHeaders()) && !(await websiteOnPhoneFor(row))) return null;
   const employeeId = row.employee && !row.employee.deletedAt ? row.employee.id : null;
   const full = accessOf(row);
   const office = await loadOfficeState({

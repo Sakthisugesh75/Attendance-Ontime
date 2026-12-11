@@ -22,7 +22,7 @@ import { actionUser, Forbidden, type SessionUser } from "@/lib/session";
  *   invalid               → show the message on the form
  *   update_required       → the app is older than MOBILE_MIN_APP_BUILD: show "Update the app"
  */
-export type ApiErrorCode = "unauthorized" | "must_change_password" | "forbidden" | "invalid" | "not_found" | "rate_limited" | "other_device" | "locked" | "server" | "update_required";
+export type ApiErrorCode = "unauthorized" | "must_change_password" | "forbidden" | "invalid" | "not_found" | "rate_limited" | "other_device" | "locked" | "server" | "update_required" | "two_step" | "bad_code";
 
 const STATUS: Record<ApiErrorCode, number> = {
   unauthorized: 401,
@@ -35,6 +35,8 @@ const STATUS: Record<ApiErrorCode, number> = {
   locked: 423,
   server: 500,
   update_required: 426,
+  two_step: 401,
+  bad_code: 401,
 };
 
 const NO_STORE = { "Cache-Control": "no-store" };

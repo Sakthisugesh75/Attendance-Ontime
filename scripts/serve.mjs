@@ -11,7 +11,7 @@ import { networkInterfaces } from "node:os";
 import path from "node:path";
 
 const PORT = process.env.PORT ?? "6001";
-const SOURCES = ["app", "components", "lib", "public", "next.config.ts", "package.json", ".env"];
+const SOURCES = ["app", "components", "lib", "public", "next.config.ts", "proxy.ts", "package.json", ".env"];
 const BUILD_ID = path.join(".next", "BUILD_ID");
 const LOCK = ".serve.lock";
 const WATCHING = !!process.env.NODEMON; // set in nodemon.json

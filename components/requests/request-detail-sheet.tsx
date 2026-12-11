@@ -7,11 +7,13 @@ import { toast } from "sonner";
 import { StatusChip } from "@/components/attendance/status-chip";
 import { EmployeeAvatar } from "@/components/employees/employee-avatar";
 import { Button } from "@/components/ui/button";
+import { showMoment } from "@/components/moments/moment-host";
 import { Label } from "@/components/ui/label";
 import { Sheet, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { decideRequests, loadRequestDetail } from "@/lib/actions/requests";
+import { decisionMoment } from "@/lib/moments";
 import type { RequestDetail } from "@/lib/requests";
 import type { AttendanceStatus } from "@prisma/client";
 import { formatDate, WEEKDAYS, weekdayOf } from "@/lib/time";
@@ -86,7 +88,8 @@ export function RequestDetailSheet({
         toast.error(res.error);
         return;
       }
-      toast.success(cancelling ? (decision === "APPROVE" ? "Cancellation approved" : "Cancellation declined") : res.message);
+      const m = decisionMoment(decision === "APPROVE", r.employee.name.split(" ")[0]);
+      showMoment(cancelling ? { ...m, title: decision === "APPROVE" ? "Cancellation approved" : "Cancellation declined" } : { ...m, title: res.message });
       onClose();
       router.refresh();
     });

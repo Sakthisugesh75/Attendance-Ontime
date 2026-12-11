@@ -1,7 +1,7 @@
 "use server";
 
 import { randomInt } from "node:crypto";
-import bcrypt from "bcryptjs";
+import { hashPassword } from "@/lib/password";
 import type { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
@@ -11,6 +11,7 @@ import { writeAudit } from "@/lib/audit";
 import { clearLoginBlocks } from "@/lib/credentials";
 import { resetDevices } from "@/lib/mobile/devices";
 import { prisma } from "@/lib/prisma";
+import { TWO_STEP_OFF } from "@/lib/two-step";
 import { actionUser, canReachEmployee, Forbidden, scopeEmployeeIds, type SessionUser } from "@/lib/session";
 import { accountRankError, diffPermissions, grantError, roleDeleteError, roleEditError, roleSchema, userActionError, type RoleInput, type UserOp } from "@/lib/validations/access";
 
@@ -329,7 +330,7 @@ export async function resetUserPassword(userId: number): Promise<AccessResult> {
     const actor = await actionUser("access.manage");
     id.parse(userId);
     const password = tempPassword();
-    const passwordHash = await bcrypt.hash(password, 10);
+    const passwordHash = await hashPassword(password);
     const name = await prisma.$transaction(async (tx) => {
       const { target, name } = await guardedTarget(tx, actor, userId, "reset");
       await tx.user.update({
@@ -396,5 +397,36 @@ export async function resetUserPhone(userId: number): Promise<AccessResult> {
     return { ok: true, message: `${name} can now sign in to the app on a new phone` };
   } catch (err) {
     return handle(err, "resetUserPhone");
+  }
+}
+
+/**
+ * For someone who lost the phone with their authenticator app (and their recovery codes): turns
+ * their two-step sign-in off so their password works alone again. Turning it on is only ever their
+ * own choice, so there is no admin "turn on".
+ */
+export async function resetUserTwoStep(userId: number): Promise<AccessResult> {
+  try {
+    const actor = await actionUser("access.manage");
+    id.parse(userId);
+    const name = await prisma.$transaction(async (tx) => {
+      const { target, name } = await guardedTarget(tx, actor, userId, "twostep");
+      if (!target.twoStepEnabledAt) throw new GuardError(`${name} doesn't have two-step sign-in on.`);
+      await tx.user.update({ where: { id: userId }, data: TWO_STEP_OFF });
+      return name;
+    });
+    await writeAudit({ actorId: actor.id, action: "TWO_STEP_RESET_BY_ADMIN", entity: "User", entityId: userId, before: { twoStep: "on" }, after: { twoStep: "off" } });
+    await prisma.notification.create({
+      data: {
+        userId,
+        title: "Two-step sign-in was turned off",
+        body: `${actor.name} turned off two-step sign-in for your account. Your password alone signs you in now; turn it on again in Sign-in security.`,
+        link: "/security",
+      },
+    });
+    revalidate(userId);
+    return { ok: true, message: `Two-step sign-in is off for ${name}. Their password alone signs them in now.` };
+  } catch (err) {
+    return handle(err, "resetUserTwoStep");
   }
 }

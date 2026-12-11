@@ -153,7 +153,7 @@ export function RolesView({
                 {!r.phoneWeb && (
                   <p className="flex items-center gap-2 border-t border-line px-4 py-2.5 text-caption text-ink-2" data-testid="role-phone-app-only">
                     <Smartphone aria-hidden className="size-3.5 text-ink-3" />
-                    App only on phones
+                    Mobile app only on phones
                     <Link href="/settings?tab=mobile-app" className="ml-auto text-ink-3 underline-offset-2 hover:text-ink hover:underline">
                       Change
                     </Link>

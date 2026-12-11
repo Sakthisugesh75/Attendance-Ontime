@@ -1,6 +1,8 @@
 import { NAV } from "@/components/layout/nav";
+import { canUseTwoStep } from "@/lib/access/permissions";
 import { ok, withUser } from "@/lib/mobile/api";
 import { navFor } from "@/lib/palette";
+import { PHONE_WEB_SELECT, websiteOnPhoneFor } from "@/lib/phone-web";
 import { prisma } from "@/lib/prisma";
 import { getSettings } from "@/lib/settings";
 
@@ -25,8 +27,12 @@ export async function GET(req: Request) {
           select: {
             phone: true,
             username: true,
-            accessRole: { select: { phoneWeb: true } },
-            employee: { select: { code: true, designation: { select: { name: true } }, photoPath: true, department: { select: { name: true } }, branch: { select: { name: true } } } },
+            twoStepEnabledAt: true,
+            role: true,
+            accessRole: PHONE_WEB_SELECT.accessRole,
+            employee: {
+              select: { code: true, designation: { select: { name: true } }, photoPath: true, department: { select: { name: true, phoneWeb: true } }, branch: { select: { name: true } }, phoneWeb: true, deletedAt: true },
+            },
           },
         }),
         getSettings("company", "geofence", "punch"),
@@ -59,8 +65,10 @@ export async function GET(req: Request) {
         scope: user.scope,
         writesReports: user.writesReports,
         /** False: the website refuses this role in a phone browser, so the app lists web pages without opening them. */
-        phoneWeb: row.accessRole?.phoneWeb ?? true,
+        phoneWeb: await websiteOnPhoneFor(row),
         canApprove: modules.some((m) => m.href === "/requests") && (user.isSuperAdmin || user.permissions.includes("requests.approve")),
+        /** Two-step sign-in: whether this account may use it (admins), and whether it's on */
+        twoStep: { eligible: row.twoStepEnabledAt !== null || canUseTwoStep(user), on: row.twoStepEnabledAt !== null },
         office: user.office,
         modules,
         company: { name: settings.company.name, logoUrl: settings.company.logoPath ? `/api/files/${settings.company.logoPath}` : null },

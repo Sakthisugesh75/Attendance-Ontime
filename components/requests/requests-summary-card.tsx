@@ -43,6 +43,13 @@ export async function RequestsSummaryCard({ employeeId }: { employeeId: number }
                 {fmtNum(b.isPaid ? b.available : b.used)}
                 <span className="ml-1 text-caption font-medium tracking-normal text-ink-3">{b.isPaid ? "left" : "taken"}</span>
               </dd>
+              {b.isPaid && (
+                <dd className="mt-0.5 text-caption text-ink-3 tabular-nums">
+                  of {fmtNum(b.allotted + b.carriedForward)}
+                  {b.used > 0 && <> · {fmtNum(b.used)} used</>}
+                  {b.pending > 0 && <> · {fmtNum(b.pending)} pending</>}
+                </dd>
+              )}
             </div>
           ))}
         </dl>

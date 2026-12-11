@@ -1,6 +1,6 @@
 "use client";
 
-import { KeyRound, LogOut, Monitor, Moon, Sun, UserPen } from "lucide-react";
+import { KeyRound, LogOut, Monitor, Moon, ShieldCheck, Sun, UserPen } from "lucide-react";
 import Link from "next/link";
 import { useTheme } from "next-themes";
 import { useState } from "react";
@@ -18,13 +18,14 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
-import { logout } from "@/lib/actions/auth";
+import { canUseTwoStep } from "@/lib/access/permissions";
 import type { NavAccess } from "@/lib/palette";
 import { initials } from "@/lib/utils";
 import { Breadcrumbs } from "./breadcrumbs";
 import { CommandPalette } from "./command-palette";
 import { InstallAppItem } from "./install-app";
 import { NotificationBell, type BellItem } from "./notification-bell";
+import { signOutWithGoodbye } from "@/components/moments/session-moments";
 import { ProfileDialog } from "./profile-dialog";
 
 /** `access` is optional: without it the command palette asks the server once when first opened. */
@@ -85,7 +86,14 @@ export function TopBar({ name, email, notifications, access }: { name: string; e
                 <KeyRound /> Change password
               </Link>
             </DropdownMenuItem>
-            <DropdownMenuItem variant="destructive" onSelect={() => void logout()}>
+            {access && canUseTwoStep(access) && (
+              <DropdownMenuItem asChild>
+                <Link href="/security">
+                  <ShieldCheck /> Sign-in security
+                </Link>
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem variant="destructive" onSelect={signOutWithGoodbye}>
               <LogOut /> Sign out
             </DropdownMenuItem>
           </DropdownMenuContent>

@@ -2,6 +2,7 @@ import "server-only";
 import { ruleInForce, type WeeklyOffPattern } from "@/lib/attendance/weekly-off";
 import { permissionHolders } from "@/lib/access/recipients";
 import { prisma } from "@/lib/prisma";
+import { scopeEmployeeIds, type SessionUser } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
 import { dbToYmd, istDate } from "@/lib/time";
 import { describePattern, detectPolicy } from "@/lib/validations/settings";
@@ -178,7 +179,7 @@ export async function organisationData() {
     prisma.department.findMany({ orderBy: { name: "asc" }, include: { _count: { select: { employees: true } }, employees: { where: { deletedAt: null }, select: { id: true } } } }),
     prisma.designation.findMany({ orderBy: { name: "asc" }, include: { _count: { select: { employees: true } }, employees: { where: { deletedAt: null }, select: { id: true } } } }),
   ]);
-  const map = (rows: typeof departments) => rows.map((r) => ({ id: r.id, name: r.name, employees: r.employees.length, references: r._count.employees }));
+  const map = (rows: { id: number; name: string; employees: { id: number }[]; _count: { employees: number } }[]) => rows.map((r) => ({ id: r.id, name: r.name, employees: r.employees.length, references: r._count.employees }));
   return { departments: map(departments), designations: map(designations) };
 }
 export type LookupRow = Awaited<ReturnType<typeof organisationData>>["departments"][number];
@@ -250,3 +251,41 @@ export async function phoneWebData() {
 }
 
 export type PhoneWebRole = Awaited<ReturnType<typeof phoneWebData>>[number];
+
+/**
+ * Settings → Mobile app → Phone browser, by department and by person: every department with its
+ * setting, and everyone with a sign-in (within the viewer's reach) with theirs and their role's.
+ */
+export async function phoneWebPeopleData(user: SessionUser) {
+  const reach = await scopeEmployeeIds(user);
+  const [departments, people, employeeRole] = await Promise.all([
+    prisma.department.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, phoneWeb: true } }),
+    prisma.employee.findMany({
+      where: { deletedAt: null, status: { not: "EXITED" }, userId: { not: null }, user: { isActive: true }, ...(reach ? { id: { in: reach } } : {}) },
+      orderBy: { fullName: "asc" },
+      select: { id: true, fullName: true, code: true, departmentId: true, phoneWeb: true, user: { select: { role: true, accessRole: { select: { id: true, name: true, phoneWeb: true } } } } },
+    }),
+    prisma.accessRole.findFirst({ where: { systemKey: "EMPLOYEE" }, select: { id: true, phoneWeb: true } }),
+  ]);
+  return {
+    departments: departments.map((d) => ({ id: d.id, name: d.name, phoneWeb: d.phoneWeb })),
+    people: people.map((p) => {
+      const superAdmin = p.user?.role === "SUPER_ADMIN";
+      return {
+        id: p.id,
+        name: p.fullName,
+        code: p.code,
+        departmentId: p.departmentId,
+        phoneWeb: p.phoneWeb,
+        superAdmin,
+        /** For the live answer when a role switch changes on the same screen (null: no role, Super Admin) */
+        roleId: p.user?.accessRole?.id ?? (superAdmin ? null : (employeeRole?.id ?? null)),
+        roleName: superAdmin ? "Super Admin" : (p.user?.accessRole?.name ?? "Employee"),
+        // Same as lib/phone-web.ts: no role linked = the Employee role's switch.
+        rolePhoneWeb: p.user?.accessRole ? p.user.accessRole.phoneWeb : superAdmin ? true : (employeeRole?.phoneWeb ?? true),
+      };
+    }),
+    canEditDepartments: reach === null,
+  };
+}
+export type PhoneWebPeople = Awaited<ReturnType<typeof phoneWebPeopleData>>;

@@ -39,6 +39,7 @@ export default async function AccessUserPage({ params, searchParams }: { params:
     { icon: CalendarClock, label: "Last sign-in", value: user.lastLogin ? `${user.lastLogin} (${user.lastLoginAgo})` : "Never", mono: true },
     { icon: Smartphone, label: "Mobile app", value: user.phones.length ? user.phones.join(", ") : "Not signed in on a phone" },
     ...(user.phoneChecks.length ? [{ icon: ShieldCheck, label: "Phone check", value: user.phoneChecks.join(" · ") }] : []),
+    { icon: KeyRound, label: "Two-step sign-in", value: user.twoStep ? "On (code from an authenticator app)" : "Off" },
     { icon: KeyRound, label: "Password", value: user.mustChangePassword ? "Must choose a new one at next sign-in" : "Set by them" },
   ];
 

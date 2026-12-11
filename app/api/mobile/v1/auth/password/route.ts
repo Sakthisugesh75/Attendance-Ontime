@@ -1,4 +1,4 @@
-import bcrypt from "bcryptjs";
+import { hashPassword, verifyPassword } from "@/lib/password";
 import { headers } from "next/headers";
 import { type NextRequest } from "next/server";
 import { writeAudit } from "@/lib/audit";
@@ -21,11 +21,11 @@ export async function POST(req: NextRequest) {
       const parsed = changePasswordSchema.safeParse(await jsonBody(req));
       if (!parsed.success) return fail("invalid", parsed.error.issues[0]?.message ?? "Check the form");
       const row = await prisma.user.findUniqueOrThrow({ where: { id: user.id }, select: { passwordHash: true } });
-      if (!(await bcrypt.compare(parsed.data.currentPassword, row.passwordHash))) return fail("invalid", "Current password is wrong.");
+      if (!(await verifyPassword(parsed.data.currentPassword, row.passwordHash))) return fail("invalid", "Current password is wrong.");
 
       const updated = await prisma.user.update({
         where: { id: user.id },
-        data: { passwordHash: await bcrypt.hash(parsed.data.newPassword, 10), mustChangePassword: false, sessionVersion: { increment: 1 } },
+        data: { passwordHash: await hashPassword(parsed.data.newPassword), mustChangePassword: false, sessionVersion: { increment: 1 } },
         select: { sessionVersion: true },
       });
       // A new password makes every reset link still waiting in the mailbox useless.

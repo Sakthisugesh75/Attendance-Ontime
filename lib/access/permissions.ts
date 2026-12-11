@@ -124,3 +124,12 @@ export function accessOf(user: { role: string; accessRole: { name: string; permi
     roleName: isSuperAdmin ? "Super Admin" : (user.accessRole?.name ?? "Employee"),
   };
 }
+
+/**
+ * Who may turn on two-step sign-in for their own account: admins, meaning Super Admins and anyone
+ * whose role grants at least one permission beyond their own records. Someone who already has it
+ * on keeps it (and can turn it off) even if their role changes later.
+ */
+export function canUseTwoStep(access: Pick<Access, "isSuperAdmin" | "permissions">): boolean {
+  return access.isSuperAdmin || access.permissions.length > 0;
+}

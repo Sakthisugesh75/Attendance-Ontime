@@ -17,8 +17,8 @@ const raw = z.object({
   report: z.enum(REPORT_KEYS).catch("monthly-summary"),
   from: ymd.optional().catch(undefined),
   to: ymd.optional().catch(undefined),
-  dept: z.coerce.number().int().positive().optional().catch(undefined),
-  branch: z.coerce.number().int().positive().optional().catch(undefined),
+  dept: z.coerce.number<number>().int().positive().optional().catch(undefined),
+  branch: z.coerce.number<number>().int().positive().optional().catch(undefined),
   emp: z
     .string()
     .optional()
@@ -26,7 +26,7 @@ const raw = z.object({
     .catch([]),
   sort: z.string().regex(/^[a-zA-Z]+$/).optional().catch(undefined),
   dir: z.enum(["asc", "desc"]).optional().catch(undefined),
-  page: z.coerce.number().int().min(1).catch(1),
+  page: z.coerce.number<number>().int().min(1).catch(1),
 });
 
 export interface ReportParams {

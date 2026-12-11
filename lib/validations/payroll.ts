@@ -10,8 +10,8 @@ import { z } from "zod";
  */
 export const payrollSettingsSchema = z.object({
   dayBasis: z.enum(["CALENDAR", "30", "26"]).default("CALENDAR"),
-  hoursPerDay: z.coerce.number().min(1).max(24).default(8),
-  overtimeMultiplier: z.coerce.number().min(0).max(5).default(0),
+  hoursPerDay: z.coerce.number<number>().min(1).max(24).default(8),
+  overtimeMultiplier: z.coerce.number<number>().min(0).max(5).default(0),
   roundNet: z.boolean().default(true),
 });
 export type PayrollSettings = z.output<typeof payrollSettingsSchema>;
@@ -28,12 +28,12 @@ export const DAY_BASIS_LABEL: Record<PayrollSettings["dayBasis"], string> = {
 const MAX_PAY = 1_00_00_000;
 const money = (label: string) =>
   z.coerce
-    .number({ invalid_type_error: `Enter the ${label}` })
+    .number<number>({ error: `Enter the ${label}` })
     .min(0, `The ${label} can't be negative`)
     .max(MAX_PAY, `The ${label} is too large`)
     .refine((n) => Math.abs(n * 100 - Math.round(n * 100)) < 1e-6, "Use at most 2 decimals");
 const blankToNull = (v: unknown) => (v === "" || v === undefined ? null : v);
-const optionalMoney = (label: string) => z.preprocess(blankToNull, money(label).nullable()) as z.ZodType<number | null, z.ZodTypeDef, number | string | null>;
+const optionalMoney = (label: string) => z.preprocess(blankToNull, money(label).nullable()) as z.ZodType<number | null, number | string | null>;
 
 export const slabSchema = z.object({
   upTo: optionalMoney("slab limit"),
@@ -53,7 +53,7 @@ export const componentSchema = z
     /** EMPLOYER: paid by the company on top (insurance, meal card): in cost to company, not in gross or deductions */
     kind: z.enum(["EARNING", "DEDUCTION", "EMPLOYER"]),
     calc: z.enum(["FIXED", "PERCENT", "SLAB"]),
-    percent: z.preprocess(blankToNull, z.coerce.number().min(0, "Enter a percent from 0 to 100").max(100, "Enter a percent from 0 to 100").nullable()) as z.ZodType<number | null, z.ZodTypeDef, number | string | null>,
+    percent: z.preprocess(blankToNull, z.coerce.number<number>().min(0, "Enter a percent from 0 to 100").max(100, "Enter a percent from 0 to 100").nullable()) as z.ZodType<number | null, number | string | null>,
     percentOf: z.enum(["BASIC", "GROSS"]).nullable().default(null),
     maxAmount: optionalMoney("most per month"),
     grossLimit: optionalMoney("gross limit"),
@@ -64,7 +64,7 @@ export const componentSchema = z
     inWages: z.boolean().default(false),
     inEsiWages: z.boolean().default(true),
     taxable: z.boolean().default(true),
-    sortOrder: z.coerce.number().int().min(0).max(999).default(0),
+    sortOrder: z.coerce.number<number>().int().min(0).max(999).default(0),
     isActive: z.boolean(),
   })
   .superRefine((v, ctx) => {

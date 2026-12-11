@@ -6,7 +6,7 @@ import { useTheme } from "next-themes";
 import { useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import { Button } from "@/components/ui/button";
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator, CommandShortcut } from "@/components/ui/command";
-import { logout } from "@/lib/actions/auth";
+import { signOutWithGoodbye } from "@/components/moments/session-moments";
 import { can } from "@/lib/access/permissions";
 import { currentAccess, searchEmployees, type EmployeeHit } from "@/lib/actions/search";
 import { filterPalette, navFor, type NavAccess } from "@/lib/palette";
@@ -110,7 +110,7 @@ export function CommandPalette({ access: accessProp }: { access?: NavAccess }) {
         { id: "act:employee", label: "Add employee", keywords: "new staff hire create", icon: UserPlus, needsManage: true, run: () => router.push("/employees") },
         { id: "act:theme", label: "Toggle theme", keywords: "dark light mode appearance", icon: SunMoon, run: () => setTheme(resolvedTheme === "dark" ? "light" : "dark") },
         { id: "act:password", label: "Change password", keywords: "security account", icon: KeyRound, run: () => router.push("/change-password") },
-        { id: "act:logout", label: "Sign out", keywords: "log out logout exit", icon: LogOut, run: () => void logout() },
+        { id: "act:logout", label: "Sign out", keywords: "log out logout exit", icon: LogOut, run: signOutWithGoodbye },
       ].filter((a) => !a.needsManage || canAdd),
     [router, setTheme, resolvedTheme, canAdd],
   );

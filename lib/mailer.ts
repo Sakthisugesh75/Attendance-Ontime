@@ -8,7 +8,16 @@ export interface Mail {
   html?: string;
 }
 
-let transport: nodemailer.Transporter | null = null;
+function smtpTransport() {
+  return nodemailer.createTransport({
+    host: process.env.SMTP_HOST,
+    port: Number(process.env.SMTP_PORT ?? 587),
+    secure: Number(process.env.SMTP_PORT) === 465,
+    auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } : undefined,
+  });
+}
+
+let transport: ReturnType<typeof smtpTransport> | null = null;
 
 /**
  * Sends an email over SMTP. Without SMTP_HOST in development the message is printed to the
@@ -21,11 +30,6 @@ export async function sendMail(mail: Mail): Promise<void> {
     else console.info(`[mail] to=${mail.to} subject="${mail.subject}"\n${mail.text}`);
     return;
   }
-  transport ??= nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    port: Number(process.env.SMTP_PORT ?? 587),
-    secure: Number(process.env.SMTP_PORT) === 465,
-    auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } : undefined,
-  });
+  transport ??= smtpTransport();
   await transport.sendMail({ from: process.env.MAIL_FROM, ...mail });
 }

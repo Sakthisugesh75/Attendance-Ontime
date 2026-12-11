@@ -1,7 +1,7 @@
 "use client";
 
 import { BarChart3, CalendarDays, CalendarHeart, Grid3x3, House, Inbox, Megaphone, Menu, NotebookPen, Users, type LucideIcon } from "lucide-react";
-import Link from "next/link";
+import { NavLink } from "@/components/layout/nav-link";
 import { usePathname } from "next/navigation";
 import { useSidebar } from "@/components/ui/sidebar";
 import { navFor, type NavAccess } from "@/lib/palette";
@@ -43,10 +43,10 @@ export function BottomNav({ access }: { access: NavAccess }) {
       {tabs.map((t) => {
         const active = isActive(t.href);
         return (
-          <Link key={t.href} href={t.href} aria-current={active ? "page" : undefined} className={cn(item, active ? "border-transparent bg-brand text-on-brand shadow-brand" : "border-line bg-glass text-ink-2 hover:text-ink")}>
+          <NavLink key={t.href} href={t.href} aria-current={active ? "page" : undefined} className={cn(item, active ? "border-transparent bg-brand text-on-brand shadow-brand" : "border-line bg-glass text-ink-2 hover:text-ink")}>
             <t.icon aria-hidden className="size-5" strokeWidth={active ? 2.1 : 1.75} />
             <span className="sr-only">{t.label}</span>
-          </Link>
+          </NavLink>
         );
       })}
       <button type="button" onClick={() => setOpenMobile(true)} className={cn(item, elsewhere ? "border-transparent bg-brand text-on-brand shadow-brand" : "border-line bg-glass text-ink-2 hover:text-ink")}>

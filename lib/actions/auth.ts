@@ -1,7 +1,7 @@
 "use server";
 
 import { createHash, randomBytes } from "node:crypto";
-import bcrypt from "bcryptjs";
+import { hashPassword, verifyPassword } from "@/lib/password";
 import { AuthError } from "next-auth";
 import { after } from "next/server";
 import { loginSchema, type LoginInput } from "@/lib/auth-schemas";
@@ -15,15 +15,19 @@ import { actionUser, Forbidden } from "@/lib/session";
 import { changePasswordSchema, forgotPasswordSchema, resetPasswordSchema } from "@/lib/validations/auth";
 
 export type FormResult = { ok: true; message?: string } | { ok: false; error: string };
+/** Sign-in: "twoStep" asks the form to show the authenticator-code step. */
+export type LoginResult = { ok: true } | { ok: false; error: string; twoStep?: true };
 
 const LOGIN_ERRORS: Record<string, string> = {
   invalid: "Wrong email/phone or password.",
   locked: "Too many wrong tries. Wait 15 minutes and try again, or ask HR to unlock your sign-in.",
   rate_limited: "Too many sign-in attempts from this network. Wait a few minutes and try again.",
   use_app: PHONE_BLOCKED_MESSAGE,
+  two_step: "Enter the 6-digit code from your authenticator app.",
+  bad_code: "That code didn't work. Type the newest code from your authenticator app (they change every 30 seconds), or a recovery code.",
 };
 
-export async function login(values: LoginInput): Promise<FormResult> {
+export async function login(values: LoginInput): Promise<LoginResult> {
   const parsed = loginSchema.safeParse(values);
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the form" };
   try {
@@ -32,7 +36,8 @@ export async function login(values: LoginInput): Promise<FormResult> {
   } catch (err) {
     if (err instanceof AuthError) {
       const code = (err as AuthError & { code?: string }).code ?? "invalid";
-      return { ok: false, error: LOGIN_ERRORS[code] ?? LOGIN_ERRORS.invalid! };
+      const twoStep = code === "two_step" || code === "bad_code";
+      return { ok: false, error: LOGIN_ERRORS[code] ?? LOGIN_ERRORS.invalid!, ...(twoStep && { twoStep: true as const }) };
     }
     throw err;
   }
@@ -50,12 +55,12 @@ export async function changePassword(values: unknown): Promise<FormResult> {
     // A taken-over session can't keep guessing the current password (the app has the same limit).
     if (hitRateLimit(`pw-change:${user.id}`, 10, 15 * 60 * 1000)) return { ok: false, error: "Too many tries. Wait 15 minutes and try again." };
     const row = await prisma.user.findUniqueOrThrow({ where: { id: user.id } });
-    if (!(await bcrypt.compare(parsed.data.currentPassword, row.passwordHash))) return { ok: false, error: "Current password is wrong." };
+    if (!(await verifyPassword(parsed.data.currentPassword, row.passwordHash))) return { ok: false, error: "Current password is wrong." };
 
     // Signs out every other device (a stolen session stops working); this one carries over below.
     const updated = await prisma.user.update({
       where: { id: user.id },
-      data: { passwordHash: await bcrypt.hash(parsed.data.newPassword, 10), mustChangePassword: false, sessionVersion: { increment: 1 } },
+      data: { passwordHash: await hashPassword(parsed.data.newPassword), mustChangePassword: false, sessionVersion: { increment: 1 } },
       select: { sessionVersion: true },
     });
     await expireResetLinks(user.id);
@@ -121,7 +126,7 @@ export async function resetPassword(values: unknown): Promise<FormResult> {
   const row = await prisma.passwordResetToken.findUnique({ where: { tokenHash: hashToken(parsed.data.token) } });
   if (!row || row.usedAt || row.expiresAt < new Date()) return { ok: false, error: "This reset link has expired or was already used. Ask for a new one." };
 
-  const passwordHash = await bcrypt.hash(parsed.data.newPassword, 10);
+  const passwordHash = await hashPassword(parsed.data.newPassword);
   const used = await prisma.$transaction(async (tx) => {
     // Once only: two clicks at the same moment can't both use the link.
     const claimed = await tx.passwordResetToken.updateMany({ where: { id: row.id, usedAt: null }, data: { usedAt: new Date() } });

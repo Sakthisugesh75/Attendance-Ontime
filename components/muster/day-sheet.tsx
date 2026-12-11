@@ -1,7 +1,7 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Camera, CircleAlert, History, Loader2, Lock, MapPin } from "lucide-react";
+import { Camera, CircleAlert, CircleCheck, History, Loader2, Lock, MapPin, Pencil } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, useTransition } from "react";
 import { Controller, useForm, type FieldPath } from "react-hook-form";
@@ -144,6 +144,9 @@ function Punch({ time, location, selfie, label }: { time: string | null; locatio
 
 function DayBody({ day, onSaved, refreshing }: { day: DayDetail; onSaved: () => void; refreshing: boolean }) {
   const r = day.record;
+  // The correction form opens on demand; after a save the section shows what was saved, with Edit to change it again.
+  const [editing, setEditing] = useState(false);
+  const [saved, setSaved] = useState<string | null>(null);
   const off = day.holiday ?? (day.weeklyOff ? "Weekly off" : null);
   return (
     <div className={cn("space-y-6 px-5 py-5 transition-opacity duration-[180ms] sm:px-6", refreshing && "opacity-70")} aria-busy={refreshing || undefined}>
@@ -215,15 +218,40 @@ function DayBody({ day, onSaved, refreshing }: { day: DayDetail; onSaved: () => 
       </section>
 
       <section aria-labelledby="edit-day" className="rounded-lg border border-line bg-surface p-4">
-        <h3 id="edit-day" className="text-title-3 text-ink">
-          Correct this day
-        </h3>
+        <div className="flex items-center justify-between gap-3">
+          <h3 id="edit-day" className="text-title-3 text-ink">
+            Correct this day
+          </h3>
+          {!day.editBlock && !editing && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setSaved(null);
+                setEditing(true);
+              }}
+            >
+              <Pencil /> Edit
+            </Button>
+          )}
+        </div>
         {day.editBlock ? (
           <p className="mt-2 flex items-center gap-2 text-body text-ink-2">
             <Lock aria-hidden className="size-4 shrink-0 text-ink-3" /> {day.editBlock}
           </p>
+        ) : editing ? (
+          <EditForm
+            day={day}
+            onCancel={() => setEditing(false)}
+            onSaved={(message) => {
+              setEditing(false);
+              setSaved(message);
+              onSaved();
+            }}
+          />
         ) : (
-          <EditForm day={day} onSaved={onSaved} />
+          <CurrentSettings day={day} saved={saved} />
         )}
       </section>
 
@@ -262,7 +290,44 @@ function DayBody({ day, onSaved, refreshing }: { day: DayDetail; onSaved: () => 
   );
 }
 
-function EditForm({ day, onSaved }: { day: DayDetail; onSaved: () => void }) {
+/** What HR has set for this day, shown until Edit is pressed; after a save it leads with the confirmation. */
+function CurrentSettings({ day, saved }: { day: DayDetail; saved: string | null }) {
+  const r = day.record;
+  const override = r?.statusOverride && r.statusOverride in STATUS_META ? STATUS_META[r.statusOverride as keyof typeof STATUS_META].label : null;
+  return (
+    <div className="mt-3 space-y-3">
+      {saved && (
+        <p role="status" className="flex items-start gap-2 rounded-md bg-st-present-tint px-3 py-2.5 text-body text-st-present-fg">
+          <CircleCheck aria-hidden className="mt-0.5 size-4 shrink-0" />
+          <span>
+            {saved}. <span className="font-medium">Status is now {STATUS_META[day.status as keyof typeof STATUS_META]?.label ?? "updated"}</span>; the change is in the history below.
+          </span>
+        </p>
+      )}
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-body">
+        <div>
+          <dt className="text-caption text-ink-3">Status</dt>
+          <dd className="mt-0.5 text-ink">{override ? `${override} (set by HR)` : "Automatic"}</dd>
+        </div>
+        <div>
+          <dt className="text-caption text-ink-3">Punches</dt>
+          <dd className="mt-0.5 text-ink tabular-nums">
+            {r?.punchIn || r?.punchOut ? `${r.punchIn ? formatHhmm(r.punchIn) : "No punch in"} – ${r.punchOut ? formatHhmm(r.punchOut) : "no punch out"}` : "None"}
+          </dd>
+        </div>
+        {r?.remarks && (
+          <div className="col-span-2">
+            <dt className="text-caption text-ink-3">Remarks</dt>
+            <dd className="mt-0.5 text-ink">{r.remarks}</dd>
+          </div>
+        )}
+      </dl>
+      {!saved && <p className="text-caption text-ink-3">Press Edit to change the punches, status or remarks. Every change needs a reason and is kept in the history.</p>}
+    </div>
+  );
+}
+
+function EditForm({ day, onSaved, onCancel }: { day: DayDetail; onSaved: (message: string) => void; onCancel: () => void }) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [formError, setFormError] = useState("");
@@ -286,7 +351,7 @@ function EditForm({ day, onSaved }: { day: DayDetail; onSaved: () => void }) {
       }
       toast.success(res.message);
       router.refresh();
-      onSaved();
+      onSaved(res.message);
     }),
   );
 
@@ -351,7 +416,10 @@ function EditForm({ day, onSaved }: { day: DayDetail; onSaved: () => void }) {
           {formError}
         </p>
       )}
-      <div className="flex justify-end border-t border-line pt-4">
+      <div className="flex flex-col-reverse gap-2 border-t border-line pt-4 sm:flex-row sm:justify-end">
+        <Button type="button" variant="ghost" onClick={onCancel} disabled={pending} className="h-11 w-full sm:h-10 sm:w-auto">
+          Cancel
+        </Button>
         <Button type="submit" disabled={pending} aria-busy={pending || undefined} className="h-11 w-full sm:h-10 sm:w-auto">
           {pending && <Loader2 className="animate-spin" />}
           Save change

@@ -1,9 +1,10 @@
 import "server-only";
-import bcrypt from "bcryptjs";
+import { DUMMY_HASH, hashPassword, needsRehash, verifyPassword } from "@/lib/password";
 import type { AccessRole, Employee, User } from "@prisma/client";
 import { writeAudit } from "@/lib/audit";
 import { prisma } from "@/lib/prisma";
 import { clearRateLimits, hitRateLimit, isRateLimited, rateLimitCount } from "@/lib/rate-limit";
+import { spendSecondStep } from "@/lib/two-step";
 
 /**
  * Checking a sign-in, shared by the website (Auth.js) and the mobile app's API, so both follow the
@@ -15,6 +16,10 @@ import { clearRateLimits, hitRateLimit, isRateLimited, rateLimitCount } from "@/
  * Only when the wrong passwords come from several networks (20 in 15 minutes) does the account
  * itself lock for 15 minutes. While locked, every password gets the same "locked" answer and none
  * is checked, so the lock can't be used to test guesses.
+ *
+ * Two-step sign-in: after the right password, someone with it on must also give a 6-digit app code
+ * or a recovery code. Without one the answer is "two_step" (nothing is recorded as a sign-in);
+ * a wrong code counts exactly like a wrong password towards every limit above.
  */
 const PAIR_MAX = 5;
 const ACCOUNT_MAX = 20;
@@ -22,10 +27,11 @@ const WINDOW_MS = 15 * 60 * 1000;
 const LOCK_MS = 15 * 60 * 1000;
 /** Failed sign-ins allowed per network address per window, across all names. */
 const FAILED_PER_IP = 30;
-const DUMMY_HASH = bcrypt.hashSync("not-a-real-password", 10);
 
 export type SignInUser = User & { employee: Employee | null; accessRole: AccessRole | null };
-export type CredentialCheck = { ok: true; user: SignInUser } | { ok: false; code: "invalid" | "locked" | "rate_limited" };
+export type CredentialCheck =
+  | { ok: true; user: SignInUser; twoStep: { via: "app" | "recovery"; recoveryLeft: number } | null }
+  | { ok: false; code: "invalid" | "locked" | "rate_limited" | "two_step" | "bad_code" };
 
 /** Email (case-insensitive), a 10-digit Indian mobile (optional +91 / spaces), or a username. */
 export function identifierWhere(identifier: string) {
@@ -56,7 +62,7 @@ const accountKey = (userId: number) => `login-account:${userId}`;
  * Checks a password. On success the failed attempts are cleared and LOGIN is audited
  * (`via` says where: the website or the app). Never says whether an account exists.
  */
-export async function checkCredentials(identifier: string, password: string, ip: string | null, via: "web" | "app" = "web"): Promise<CredentialCheck> {
+export async function checkCredentials(identifier: string, password: string, ip: string | null, via: "web" | "app" = "web", secondStep?: string): Promise<CredentialCheck> {
   const net = networkOf(ip);
   const ipKey = `login-failed:${net}`;
   // Only failed attempts count, so a whole office signing in from one IP is never blocked.
@@ -79,7 +85,7 @@ export async function checkCredentials(identifier: string, password: string, ip:
 
   // This network already got this name wrong 5 times: the same answer whether the account exists or not.
   if (isRateLimited(pairKey, PAIR_MAX, WINDOW_MS)) {
-    await bcrypt.compare(password, DUMMY_HASH);
+    await verifyPassword(password, DUMMY_HASH);
     await audit("too many wrong passwords from this network");
     return { ok: false, code: "locked" };
   }
@@ -93,20 +99,21 @@ export async function checkCredentials(identifier: string, password: string, ip:
 
   if (!user || !user.isActive) {
     // Compare anyway so response time doesn't reveal whether the account exists.
-    await bcrypt.compare(password, DUMMY_HASH);
+    await verifyPassword(password, DUMMY_HASH);
     await audit(user ? "sign-in disabled" : "no such account");
     return wrong();
   }
 
   // Locked: the same answer for every password, and nothing is counted or checked.
   if (user.lockedUntil && user.lockedUntil > now) {
-    await bcrypt.compare(password, DUMMY_HASH);
+    await verifyPassword(password, DUMMY_HASH);
     hitRateLimit(ipKey, FAILED_PER_IP, WINDOW_MS);
     await audit("account locked");
     return { ok: false, code: "locked" };
   }
 
-  if (!(await bcrypt.compare(password, user.passwordHash))) {
+  /** A wrong password or code for a real account: also counts towards locking the account itself. */
+  const wrongSecret = async (reason: string) => {
     hitRateLimit(accountKey(user.id), ACCOUNT_MAX, WINDOW_MS);
     const failed = rateLimitCount(accountKey(user.id), WINDOW_MS);
     const lock = failed >= ACCOUNT_MAX;
@@ -116,17 +123,43 @@ export async function checkCredentials(identifier: string, password: string, ip:
     });
     if (lock) {
       clearRateLimits(accountKey(user.id));
-      await writeAudit({ actorId: user.id, action: "LOCKED", entity: "User", entityId: user.id, after: { reason: "wrong passwords from several networks" }, ip });
+      await writeAudit({ actorId: user.id, action: "LOCKED", entity: "User", entityId: user.id, after: { reason: `${reason}s from several networks` }, ip });
     } else {
-      await audit("wrong password", { attempt: failed });
+      await audit(reason, { attempt: failed });
     }
     return wrong();
+  };
+
+  if (!(await verifyPassword(password, user.passwordHash))) return wrongSecret("wrong password");
+
+  // Two-step sign-in: the right password alone isn't enough.
+  let twoStep: { via: "app" | "recovery"; recoveryLeft: number } | null = null;
+  if (user.twoStepEnabledAt) {
+    if (!secondStep?.trim()) return { ok: false, code: "two_step" };
+    const second = await spendSecondStep(user, secondStep, now);
+    if (!second.ok) {
+      const result = await wrongSecret("wrong two-step code");
+      return result.code === "locked" ? result : { ok: false, code: "bad_code" };
+    }
+    twoStep = { via: second.via, recoveryLeft: second.recoveryLeft };
   }
 
   clearRateLimits(pairKey);
-  await prisma.user.update({ where: { id: user.id }, data: { failedLoginCount: 0, lockedUntil: null, lastLoginAt: now, lastSeenAt: now } });
-  await writeAudit({ actorId: user.id, action: "LOGIN", entity: "User", entityId: user.id, ...(via === "app" ? { after: appNote } : {}), ip });
-  return { ok: true, user };
+  await prisma.user.update({
+    where: { id: user.id },
+    data: {
+      failedLoginCount: 0,
+      lockedUntil: null,
+      lastLoginAt: now,
+      lastSeenAt: now,
+      // Hashes from before the cost went up are redone now, while the password is at hand.
+      ...(needsRehash(user.passwordHash) && { passwordHash: await hashPassword(password) }),
+    },
+  });
+  const twoStepNote = twoStep ? { twoStep: twoStep.via === "app" ? "authenticator code" : "recovery code", ...(twoStep.via === "recovery" && { recoveryCodesLeft: twoStep.recoveryLeft }) } : {};
+  const after = { ...appNote, ...twoStepNote };
+  await writeAudit({ actorId: user.id, action: "LOGIN", entity: "User", entityId: user.id, ...(Object.keys(after).length ? { after } : {}), ip });
+  return { ok: true, user, twoStep };
 }
 
 /** HR "Unlock": clears the account lock's in-memory counters and every per-network block of its names. */

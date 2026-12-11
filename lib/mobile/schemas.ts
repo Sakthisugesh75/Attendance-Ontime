@@ -17,9 +17,9 @@ export const mobileLoginSchema = deviceSchema.extend({
   identifier: z.string().trim().min(3, "Enter your phone number, email or username").max(191),
   password: z.string().min(1, "Enter your password").max(200),
   /** From POST /auth/challenge: the phone put it into its new key's certificate */
-  challenge: z.string({ required_error: UPDATE_APP }).regex(/^[A-Za-z0-9_-]{50,60}$/, UPDATE_APP),
+  challenge: z.string({ error: UPDATE_APP }).regex(/^[A-Za-z0-9_-]{50,60}$/, UPDATE_APP),
   /** The new hardware key (P-256, base64 SPKI) */
-  publicKey: z.string({ required_error: UPDATE_APP }).min(80, UPDATE_APP).max(200, UPDATE_APP),
+  publicKey: z.string({ error: UPDATE_APP }).min(80, UPDATE_APP).max(200, UPDATE_APP),
   /** The key's certificate chain from the phone's hardware (base64 DER, leaf first); empty when the phone can't make one */
   attestation: z.array(z.string().max(12_000)).max(8).default([]),
   /**
@@ -27,6 +27,8 @@ export const mobileLoginSchema = deviceSchema.extend({
    * over the new sign-in (lib/mobile/device-key.ts keyChangePayload), proving it's the same app.
    */
   previousKeyProof: z.string().max(200).optional(),
+  /** Two-step sign-in: the authenticator code or a recovery code, sent once the server answered "two_step" */
+  code: z.string().trim().max(20).optional(),
 });
 
 export const refreshSchema = z.object({
