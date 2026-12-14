@@ -4,6 +4,7 @@ import { useRouter, type Href } from "expo-router";
 import * as WebBrowser from "expo-web-browser";
 import {
   Bell,
+  CheckCheck,
   ChevronRight,
   ExternalLink,
   Fingerprint,
@@ -30,7 +31,12 @@ import {
   setBiometricUnlock,
 } from "@/lib/biometrics";
 import { ownServerUrl, serverUrl } from "@/lib/config";
-import { useMe, useNotifications } from "@/lib/queries";
+import {
+  useApprovals,
+  useMe,
+  useNotifications,
+  useTeamReports,
+} from "@/lib/queries";
 import { radius, useTheme } from "@/lib/theme";
 
 function Row({
@@ -113,6 +119,12 @@ export default function MoreScreen() {
   const { signOut } = useAuth();
   const me = useMe();
   const notes = useNotifications();
+  // Counts for the reviewer / approver rows (only fetched for people who have those screens).
+  const team = useTeamReports("", !!me.data?.canReviewReports);
+  const approvals = useApprovals("OPEN", !!me.data?.canApprove);
+  const reviewWaiting = team.data
+    ? team.data.day.stats.awaitingReview + (team.data.otherPending?.count ?? 0)
+    : 0;
   const [bioReady, setBioReady] = useState(false);
   const [bioOn, setBioOn] = useState(false);
 
@@ -204,10 +216,27 @@ export default function MoreScreen() {
             onPress={() => router.push("/reports")}
           />
         )}
+        {m?.canReviewReports && (
+          <Row
+            icon={CheckCheck}
+            label="Review reports"
+            sub={
+              reviewWaiting
+                ? `${reviewWaiting} waiting for review`
+                : "The team's daily reports"
+            }
+            onPress={() => router.push("/review" as Href)}
+          />
+        )}
         {m?.canApprove && (
           <Row
             icon={Inbox}
             label="Approvals"
+            sub={
+              approvals.data?.decidableCount
+                ? `${approvals.data.decidableCount} waiting for you`
+                : undefined
+            }
             onPress={() => router.push("/approvals" as Href)}
           />
         )}

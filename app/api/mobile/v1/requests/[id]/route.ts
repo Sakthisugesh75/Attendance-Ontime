@@ -7,6 +7,6 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const id = Number((await params).id);
     if (!Number.isInteger(id) || id <= 0) return fail("not_found", "That request doesn't exist.");
     const r = await loadRequestDetail(id);
-    return r.ok ? fromResult(r) : fail(/not found|doesn't exist/i.test(r.error) ? "not_found" : "forbidden", r.error);
+    return r.ok ? fromResult(r) : fail(/not found|doesn't exist|no longer exists/i.test(r.error) ? "not_found" : "forbidden", r.error);
   }, { req });
 }

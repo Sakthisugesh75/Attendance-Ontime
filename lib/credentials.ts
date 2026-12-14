@@ -3,7 +3,7 @@ import { DUMMY_HASH, hashPassword, needsRehash, verifyPassword } from "@/lib/pas
 import type { AccessRole, Employee, User } from "@prisma/client";
 import { writeAudit } from "@/lib/audit";
 import { prisma } from "@/lib/prisma";
-import { clearRateLimits, hitRateLimit, isRateLimited, rateLimitCount } from "@/lib/rate-limit";
+import { clearRateLimits, hitRateLimit, isRateLimited } from "@/lib/rate-limit";
 import { spendSecondStep } from "@/lib/two-step";
 
 /**
@@ -114,15 +114,18 @@ export async function checkCredentials(identifier: string, password: string, ip:
 
   /** A wrong password or code for a real account: also counts towards locking the account itself. */
   const wrongSecret = async (reason: string) => {
-    hitRateLimit(accountKey(user.id), ACCOUNT_MAX, WINDOW_MS);
-    const failed = rateLimitCount(accountKey(user.id), WINDOW_MS);
-    const lock = failed >= ACCOUNT_MAX;
-    await prisma.user.update({
+    // The account's own failure count lives in the database (an atomic increment), so the lock
+    // threshold is shared across every worker process. Counting it in memory would give each of N
+    // processes its own budget, so a multi-process deploy would allow N times as many guesses before
+    // the account locked. A successful sign-in, an unlock or a password change resets it to 0.
+    const { failedLoginCount: failed } = await prisma.user.update({
       where: { id: user.id },
-      data: lock ? { failedLoginCount: 0, lockedUntil: new Date(now.getTime() + LOCK_MS) } : { failedLoginCount: failed },
+      data: { failedLoginCount: { increment: 1 } },
+      select: { failedLoginCount: true },
     });
+    const lock = failed >= ACCOUNT_MAX;
     if (lock) {
-      clearRateLimits(accountKey(user.id));
+      await prisma.user.update({ where: { id: user.id }, data: { failedLoginCount: 0, lockedUntil: new Date(now.getTime() + LOCK_MS) } });
       await writeAudit({ actorId: user.id, action: "LOCKED", entity: "User", entityId: user.id, after: { reason: `${reason}s from several networks` }, ip });
     } else {
       await audit(reason, { attempt: failed });

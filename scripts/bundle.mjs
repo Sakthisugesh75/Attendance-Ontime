@@ -11,12 +11,25 @@ import { privateDir } from "./private-dir.mjs";
 // too little memory to build there. Run through `npm run bundle:cpanel`, which builds first.
 const cpanel = process.argv.includes("--cpanel");
 const out = path.join(privateDir("exports"), cpanel ? "attendance-cpanel.tgz" : "attendance-deploy.tgz");
-const exclude = [
-  "node_modules", ...(cpanel ? ["./.next/cache", "./.next/trace"] : [".next"]), ".next-*", "test-results", "playwright-report", "storage", "backups",
-  ".env", ".env.local", ".serve.lock", "tsconfig.tsbuildinfo", "docs", ".q-tmp.cjs", ".agents", ".claude", "skills-lock.json",
-  ".git", "./tests", "./CLAUDE.md", "./DESIGN.md", "./mobile",
+// Left out wherever they appear (any folder).
+const anywhere = [
+  "node_modules", ".next-*", ".env", ".env.local", ".serve.lock", "tsconfig.tsbuildinfo", ".q-tmp.cjs", ".agents", ".claude", "skills-lock.json", ".git",
+  // Safety net: no signing key or keystore anywhere in the bundle, whatever folder it sits in.
+  "*.keystore", "*.jks", "keystore.properties", "google-services.json",
 ];
-const args = [...(process.platform === "win32" ? ["--no-fflags", "--no-xattrs"] : []), "-czf", out, ...exclude.flatMap((e) => ["--exclude", e]), "."];
+// Left out ONLY at the project's top level. tar matches an unanchored name in every folder: the old
+// "./mobile" entry also dropped app/api/mobile and lib/mobile, i.e. the whole phone-app API.
+const topLevel = [
+  ...(cpanel ? [".next/cache", ".next/trace"] : [".next"]), "test-results", "playwright-report", "storage", "backups", "docs",
+  "tests", "CLAUDE.md", "DESIGN.md",
+  // The old app shell, and the phone app's source and Android build: the website never uses them (its
+  // own build is in downloads/android). They also hold the app's SIGNING KEY, which must never reach a server.
+  "mobile", "native-app",
+];
+const win = process.platform === "win32";
+// Windows' bsdtar anchors a pattern with "^"; GNU tar with --anchored (applies to the excludes after it).
+const anchored = win ? topLevel.flatMap((p) => ["--exclude", `^./${p}`]) : ["--anchored", ...topLevel.flatMap((p) => ["--exclude", `./${p}`])];
+const args = [...(win ? ["--no-fflags", "--no-xattrs"] : []), "-czf", out, ...anywhere.flatMap((e) => ["--exclude", e]), ...anchored, "."];
 // Windows: use the built-in bsdtar (GNU tar from Git Bash reads "C:…" as a remote host).
 const tar = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
 const res = spawnSync(tar, args, { stdio: "inherit" });

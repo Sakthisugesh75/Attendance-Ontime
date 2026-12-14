@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import { reloadOnceForStaleCode } from "@/lib/stale-code";
 import "./globals.css";
 
 /**
@@ -9,6 +10,8 @@ import "./globals.css";
  */
 export default function GlobalError({ error, reset }: { error: Error & { digest?: string }; reset: () => void }) {
   useEffect(() => {
+    // A tab holding old code after a deploy or dev rebuild: one real reload fetches the current code.
+    if (reloadOnceForStaleCode(error)) return;
     console.error(`[global-error] digest=${error.digest ?? "none"}`, error);
   }, [error]);
 

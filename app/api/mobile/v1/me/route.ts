@@ -67,6 +67,8 @@ export async function GET(req: Request) {
         /** False: the website refuses this role in a phone browser, so the app lists web pages without opening them. */
         phoneWeb: await websiteOnPhoneFor(row),
         canApprove: modules.some((m) => m.href === "/requests") && (user.isSuperAdmin || user.permissions.includes("requests.approve")),
+        /** Can review the team's daily reports (the app's Review reports screen) */
+        canReviewReports: user.isSuperAdmin || user.permissions.includes("dailyreports.review"),
         /** Two-step sign-in: whether this account may use it (admins), and whether it's on */
         twoStep: { eligible: row.twoStepEnabledAt !== null || canUseTwoStep(user), on: row.twoStepEnabledAt !== null },
         office: user.office,

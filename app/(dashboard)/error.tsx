@@ -4,10 +4,14 @@ import { RotateCcw, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { useEffect } from "react";
 import { Button } from "@/components/ui/button";
+import { isStaleCodeError, reloadOnceForStaleCode } from "@/lib/stale-code";
 
 /** Error boundary for every signed-in page: the sidebar and top bar stay usable. */
 export default function DashboardError({ error, reset }: { error: Error & { digest?: string }; reset: () => void }) {
+  const stale = isStaleCodeError(error);
   useEffect(() => {
+    // An open tab holding old code after a deploy or a dev rebuild: one real reload fetches the current code.
+    if (reloadOnceForStaleCode(error)) return;
     // The digest matches the server log entry for this error (the message is hidden in production).
     console.error(`[page-error] digest=${error.digest ?? "none"}`, error);
   }, [error]);
@@ -32,7 +36,8 @@ export default function DashboardError({ error, reset }: { error: Error & { dige
           <Button asChild variant="outline">
             <Link href="/dashboard">Go to dashboard</Link>
           </Button>
-          <Button onClick={reset}>
+          {/* Re-rendering can't fix stale code (the old modules stay in memory), so that case reloads the page. */}
+          <Button onClick={stale ? () => window.location.reload() : reset}>
             <RotateCcw /> Try again
           </Button>
         </div>

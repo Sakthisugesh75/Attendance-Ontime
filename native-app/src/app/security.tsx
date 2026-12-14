@@ -210,6 +210,8 @@ export default function Security() {
                   code,
                 });
                 go({ kind: "codes", codes: r.codes });
+                // It's on now: More and this screen must say so even if Back skips "I've saved them".
+                void refresh();
               })
             }
           />
@@ -333,6 +335,7 @@ export default function Security() {
                       code: code.trim(),
                     });
                     go({ kind: "codes", codes: r.codes });
+                    void refresh(); // the count of recovery codes left changed
                   })
                 }
               />

@@ -263,6 +263,31 @@ function missingNote(h: DayHint | undefined): string | null {
  * Employees with a login who worked on `ymd` (punched in, or an approved WFH / on duty covers it)
  * and haven't sent that day's report.
  */
+/**
+ * Reports still awaiting review on days OTHER than the one being viewed (within the reviewer's reach,
+ * over the last 60 days), so the per-day Team inbox can point to stragglers from earlier days. The
+ * reviewer's own report is dropped (they can't review it) unless they are a Super Admin. Null when none.
+ */
+export async function pendingReviewsElsewhere(opts: { date: string; reach: number[] | null; excludeEmployeeId?: number | null; now?: Date }) {
+  const today = istDate(opts.now ?? new Date());
+  const employeeId: Prisma.IntFilter = {};
+  if (opts.reach) employeeId.in = opts.reach;
+  if (opts.excludeEmployeeId != null) employeeId.not = opts.excludeEmployeeId;
+  const rows = await prisma.dailyReport.findMany({
+    where: {
+      reviewedAt: null,
+      date: { gte: ymdToDb(addDays(today, -60)), lte: ymdToDb(today), not: ymdToDb(opts.date) },
+      ...(Object.keys(employeeId).length ? { employeeId } : {}),
+    },
+    select: { date: true },
+    orderBy: { date: "asc" },
+  });
+  if (!rows.length) return null;
+  return { count: rows.length, earliest: dbToYmd(rows[0]!.date) };
+}
+
+export type PendingElsewhere = Awaited<ReturnType<typeof pendingReviewsElsewhere>>;
+
 export async function punchedInWithoutReport(ymd: string) {
   const day = ymdToDb(ymd);
   const [people, roleDefault] = await Promise.all([

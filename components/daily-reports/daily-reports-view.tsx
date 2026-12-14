@@ -1,7 +1,7 @@
 "use client";
 
 import { LiveRefresh } from "@/components/layout/live-refresh";
-import { Download, History, NotebookPen } from "lucide-react";
+import { Download, History, Hourglass, NotebookPen } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useTransition } from "react";
@@ -9,7 +9,7 @@ import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import type { MyReportsData, TeamDay } from "@/lib/daily-reports";
+import type { MyReportsData, PendingElsewhere, TeamDay } from "@/lib/daily-reports";
 import { addDays, formatDate, monthDates } from "@/lib/time";
 import { MyReports } from "./my-reports";
 import { TeamReports } from "./team-reports";
@@ -21,11 +21,13 @@ export interface DailyReportsViewProps {
   today: string;
   mine: { data: MyReportsData; initialDate: string } | null;
   team: { day: TeamDay; currentEmployeeId: number | null; isSuperAdmin: boolean } | null;
+  /** Reports waiting for review on other days, to surface stragglers the per-day inbox hides. */
+  otherPending?: PendingElsewhere;
   /** Can open Reports: shows a "History" link to Reports → Daily report history */
   canSeeHistory?: boolean;
 }
 
-export function DailyReportsView({ view, showTabs, today, mine, team, canSeeHistory }: DailyReportsViewProps) {
+export function DailyReportsView({ view, showTabs, today, mine, team, otherPending, canSeeHistory }: DailyReportsViewProps) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -114,6 +116,22 @@ export function DailyReportsView({ view, showTabs, today, mine, team, canSeeHist
             </TabsTrigger>
           </TabsList>
         </Tabs>
+      )}
+
+      {view === "team" && otherPending && (
+        <Link
+          href={`/daily-reports?view=team&date=${otherPending.earliest}`}
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-dashed border-st-pending bg-st-pending-tint px-4 py-3 text-st-pending-fg outline-none transition-[background-color] hover:bg-st-pending-tint/70 focus-visible:ring-2 focus-visible:ring-brand"
+        >
+          <Hourglass aria-hidden className="size-5 shrink-0" />
+          <span className="flex-1 text-body">
+            <span className="font-medium tabular-nums">
+              {otherPending.count} {otherPending.count === 1 ? "report" : "reports"}
+            </span>{" "}
+            from other days {otherPending.count === 1 ? "is" : "are"} still waiting for review.
+          </span>
+          <span className="shrink-0 text-label font-medium tabular-nums">Review from {formatDate(otherPending.earliest)} →</span>
+        </Link>
       )}
 
       {view === "mine" && mine && <MyReports data={mine.data} initialDate={mine.initialDate} />}

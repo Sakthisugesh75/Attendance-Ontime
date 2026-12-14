@@ -47,8 +47,9 @@ export async function reportOfficeLocation(input: unknown): Promise<OfficeCheckR
     const now = new Date();
     const wasIn = user.office.mode === "office";
 
-    // A fake-location app can't open the office-only parts. The punch check refuses the same flag
-    // (app/api/mobile/v1/punch); here it also drops the person back to self-service right away.
+    // A phone that reports its location is faked (mock-location app) is turned away, the same flag
+    // the punch check refuses (app/api/mobile/v1/punch), and dropped back to self-service right away.
+    // Like the GPS trust above, this catches the common cheat, not a modified app that hides the flag.
     if (loc.mocked) {
       await prisma.user.update({ where: { id: user.id }, data: { officeCheckedAt: now, officeOkUntil: null } });
       await writeAudit({ actorId: user.id, action: "OFFICE_REFUSED", entity: "User", entityId: user.id, after: { reason: "fake location app" } });

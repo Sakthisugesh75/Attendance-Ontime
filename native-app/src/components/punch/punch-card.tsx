@@ -1,6 +1,15 @@
 import { useQueryClient } from "@tanstack/react-query";
 import * as Haptics from "expo-haptics";
-import { CircleCheck, House, LogIn, LogOut, MapPin, Moon, PartyPopper, Wifi } from "lucide-react-native";
+import {
+  CircleCheck,
+  House,
+  LogIn,
+  LogOut,
+  MapPin,
+  Moon,
+  PartyPopper,
+  Wifi,
+} from "lucide-react-native";
 import { useEffect, useState } from "react";
 import { View } from "react-native";
 import { Card, Tile } from "@/components/ui/card";
@@ -10,7 +19,7 @@ import { Text } from "@/components/ui/text";
 import { api, ApiError } from "@/lib/api";
 import { confirmIdentity } from "@/lib/biometrics";
 import { clock, duration, istMinutesNow, timeOf } from "@/lib/format";
-import { STATUS_META } from "@/lib/status";
+import { statusMeta } from "@/lib/status";
 import { useTheme } from "@/lib/theme";
 import type { Today } from "@/lib/types";
 import { DayStrip } from "./day-strip";
@@ -43,22 +52,46 @@ export function PunchCard({ data }: { data: Today }) {
   const [error, setError] = useState<string | null>(null);
   const [confirmed, setConfirmed] = useState<string | null>(null);
   const [selfieOpen, setSelfieOpen] = useState(false);
+  // A new camera each time it opens, so "ready" and errors from the last punch don't carry over.
+  const [selfieRound, setSelfieRound] = useState(0);
   const [pendingFix, setPendingFix] = useState<Fix | null>(null);
 
   const punchedIn = !!today.punchInAt;
   const punchedOut = !!today.punchOutAt;
-  const kind: "IN" | "OUT" | "DONE" = !punchedIn ? "IN" : !punchedOut ? "OUT" : "DONE";
+  const kind: "IN" | "OUT" | "DONE" = !punchedIn
+    ? "IN"
+    : !punchedOut
+      ? "OUT"
+      : "DONE";
   const offDay = today.holiday ?? (today.weeklyOff ? "Weekly off" : null);
   const nowMin = istMinutesNow(now);
-  const inMin = today.punchInAt ? istMinutesNow(new Date(today.punchInAt)) : null;
-  const outMin = today.punchOutAt ? istMinutesNow(new Date(today.punchOutAt)) : null;
-  const worked = punchedIn ? Math.max(0, Math.floor(((punchedOut ? new Date(today.punchOutAt!) : now).getTime() - new Date(today.punchInAt!).getTime()) / 60000)) : 0;
-  const target = inMin !== null && today.expectedOut !== null ? Math.max(60, today.expectedOut - inMin) : 480;
+  const inMin = today.punchInAt
+    ? istMinutesNow(new Date(today.punchInAt))
+    : null;
+  const outMin = today.punchOutAt
+    ? istMinutesNow(new Date(today.punchOutAt))
+    : null;
+  const worked = punchedIn
+    ? Math.max(
+        0,
+        Math.floor(
+          ((punchedOut ? new Date(today.punchOutAt!) : now).getTime() -
+            new Date(today.punchInAt!).getTime()) /
+            60000,
+        ),
+      )
+    : 0;
+  const target =
+    inMin !== null && today.expectedOut !== null
+      ? Math.max(60, today.expectedOut - inMin)
+      : 480;
   const progress = punchedIn ? Math.min(1, worked / target) : 0;
-  const lateMark = today.shiftStart !== null ? today.shiftStart + today.graceMinutes : null;
+  const lateMark =
+    today.shiftStart !== null ? today.shiftStart + today.graceMinutes : null;
   const late = today.lateMinutes > 0;
   const offDayIn = kind === "IN" && !!offDay;
-  const hm = (m: number) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`;
+  const hm = (m: number) =>
+    `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`;
   const needsLocation = punch.locationCheck && !punch.onOfficeNetwork;
 
   // The headline: the one number that matters now, and a line that explains it.
@@ -90,7 +123,10 @@ export function PunchCard({ data }: { data: Today }) {
     big = hm(worked);
     unit = "worked";
     const left = target - worked;
-    sub = left > 0 ? `${duration(left)} to go, out at ${today.expectedOut !== null ? clock(today.expectedOut) : "—"}` : `Day complete${worked - target > 0 ? `, ${duration(worked - target)} extra` : ""}. Punch out when you leave.`;
+    sub =
+      left > 0
+        ? `${duration(left)} to go, out at ${today.expectedOut !== null ? clock(today.expectedOut) : "—"}`
+        : `Day complete${worked - target > 0 ? `, ${duration(worked - target)} extra` : ""}. Punch out when you leave.`;
   } else {
     big = hm(worked);
     unit = "worked today";
@@ -100,36 +136,89 @@ export function PunchCard({ data }: { data: Today }) {
   const facts: { k: string; v: string; note?: string }[] =
     kind === "IN"
       ? [
-          today.shiftStart !== null ? { k: "Shift starts", v: clock(today.shiftStart) } : null,
+          today.shiftStart !== null
+            ? { k: "Shift starts", v: clock(today.shiftStart) }
+            : null,
           lateMark !== null ? { k: "Late after", v: clock(lateMark) } : null,
-          today.shiftEnd !== null ? { k: "Shift ends", v: clock(today.shiftEnd) } : null,
+          today.shiftEnd !== null
+            ? { k: "Shift ends", v: clock(today.shiftEnd) }
+            : null,
         ].filter((f): f is { k: string; v: string } => !!f)
       : kind === "OUT"
         ? [
-            { k: "Punched in", v: timeOf(today.punchInAt), note: late ? `${duration(today.lateMinutes)} late` : "On time" },
-            { k: "Expected out", v: today.expectedOut !== null ? clock(today.expectedOut) : "—" },
+            {
+              k: "Punched in",
+              v: timeOf(today.punchInAt),
+              note: late ? `${duration(today.lateMinutes)} late` : "On time",
+            },
+            {
+              k: "Expected out",
+              v: today.expectedOut !== null ? clock(today.expectedOut) : "—",
+            },
           ]
         : [
-            { k: "In", v: timeOf(today.punchInAt), note: late ? `${duration(today.lateMinutes)} late` : "On time" },
+            {
+              k: "In",
+              v: timeOf(today.punchInAt),
+              note: late ? `${duration(today.lateMinutes)} late` : "On time",
+            },
             { k: "Out", v: timeOf(today.punchOutAt) },
             { k: "Worked", v: duration(worked) },
           ];
 
-  const art = offDayIn ? (today.holiday ? "party" : "moon") : kind === "IN" ? (lateMark !== null && nowMin > lateMark ? "snail" : "alarm") : kind === "OUT" ? "stopwatch" : "thumbs";
+  const art = offDayIn
+    ? today.holiday
+      ? "party"
+      : "moon"
+    : kind === "IN"
+      ? lateMark !== null && nowMin > lateMark
+        ? "snail"
+        : "alarm"
+      : kind === "OUT"
+        ? "stopwatch"
+        : "thumbs";
   const label = kind === "IN" ? "Punch in" : "Punch out";
-  const status = today.status ? STATUS_META[today.status] : null;
+  const status = today.status ? statusMeta(today.status) : null;
 
-  const send = async (fix: { lat: number; lng: number; accuracy: number; mocked?: boolean } | null, selfie: string | null) => {
+  const send = async (
+    fix: {
+      lat: number;
+      lng: number;
+      accuracy: number;
+      mocked?: boolean;
+    } | null,
+    selfie: string | null,
+  ) => {
     setStep(kind === "IN" ? "Punching in…" : "Punching out…");
     try {
-      const r = await api<{ ok: true; message: string }>("/punch", { body: { kind: kind === "IN" ? "in" : "out", location: fix ? { lat: fix.lat, lng: fix.lng, accuracy: fix.accuracy } : null, mocked: fix?.mocked ?? false, selfie } });
-      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      setConfirmed(`${r.message}, recorded at ${timeOf(new Date().toISOString())} IST by the server`);
+      const r = await api<{ ok: true; message: string }>("/punch", {
+        body: {
+          kind: kind === "IN" ? "in" : "out",
+          location: fix
+            ? { lat: fix.lat, lng: fix.lng, accuracy: fix.accuracy }
+            : null,
+          mocked: fix?.mocked ?? false,
+          selfie,
+        },
+      });
+      // Recorded by the server: a vibration hiccup must never turn this into "could not record".
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
+        () => {},
+      );
+      setConfirmed(
+        `${r.message}, recorded at ${timeOf(new Date().toISOString())} IST by the server`,
+      );
       await queryClient.invalidateQueries({ queryKey: ["today"] });
       queryClient.invalidateQueries({ queryKey: ["attendance"] });
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Could not record the punch. Try again.");
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      setError(
+        e instanceof ApiError
+          ? e.message
+          : "Could not record the punch. Try again.",
+      );
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(
+        () => {},
+      );
     } finally {
       setBusy(false);
       setStep("");
@@ -141,7 +230,23 @@ export function PunchCard({ data }: { data: Today }) {
     setBusy(true);
     setError(null);
     setConfirmed(null);
-    const me = await confirmIdentity(kind === "IN" ? "Confirm it's you to punch in" : "Confirm it's you to punch out");
+    try {
+      await prepare();
+    } catch {
+      // A fingerprint or location failure must never leave the slider stuck on "Working…".
+      setBusy(false);
+      setStep("");
+      setError("Couldn't get ready to punch. Try again.");
+    }
+  };
+
+  /** Fingerprint, then location, then the selfie (or straight to sending). */
+  const prepare = async () => {
+    const me = await confirmIdentity(
+      kind === "IN"
+        ? "Confirm it's you to punch in"
+        : "Confirm it's you to punch out",
+    );
     if (!me.ok) {
       setBusy(false);
       if (me.message) setError(me.message);
@@ -162,6 +267,7 @@ export function PunchCard({ data }: { data: Today }) {
     const location = fix?.ok ? fix.fix : null;
     if (punch.selfieRequired) {
       setPendingFix(location);
+      setSelfieRound((n) => n + 1);
       setSelfieOpen(true);
       setStep("Take a selfie…");
       return;
@@ -173,7 +279,15 @@ export function PunchCard({ data }: { data: Today }) {
     <Card>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <View style={{ flex: 1 }} accessibilityLiveRegion="polite">
-          {status ? <Chip label={status.label} icon={status.icon} tone={status.tone} /> : <Chip label={offDay ?? "Not punched in"} icon={offDay ? (today.holiday ? PartyPopper : Moon) : undefined} tone={offDay ? (today.holiday ? "holiday" : "weeklyoff") : null} />}
+          {status ? (
+            <Chip label={status.label} icon={status.icon} tone={status.tone} />
+          ) : (
+            <Chip
+              label={offDay ?? "Not punched in"}
+              icon={offDay ? (today.holiday ? PartyPopper : Moon) : undefined}
+              tone={offDay ? (today.holiday ? "holiday" : "weeklyoff") : null}
+            />
+          )}
         </View>
         <Text variant="meta" tone="ink3" importantForAccessibility="no">
           {clock(nowMin)}
@@ -181,8 +295,18 @@ export function PunchCard({ data }: { data: Today }) {
       </View>
 
       <View accessible accessibilityLabel={`${big} ${unit}. ${sub}`}>
-        <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
-          <Text variant="hero" style={bigLate ? { color: t.st.late.fg } : undefined}>
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "baseline",
+            gap: 8,
+            flexWrap: "wrap",
+          }}
+        >
+          <Text
+            variant="hero"
+            style={bigLate ? { color: t.st.late.fg } : undefined}
+          >
             {big}
           </Text>
           <Text variant="strong" tone="ink2">
@@ -194,18 +318,37 @@ export function PunchCard({ data }: { data: Today }) {
         </Text>
       </View>
 
-      <DayStrip shiftStart={today.shiftStart} shiftEnd={today.shiftEnd} lateMark={lateMark} inMin={inMin} outMin={outMin} nowMin={nowMin} late={late} progress={progress} art={art} />
+      <DayStrip
+        shiftStart={today.shiftStart}
+        shiftEnd={today.shiftEnd}
+        lateMark={lateMark}
+        inMin={inMin}
+        outMin={outMin}
+        nowMin={nowMin}
+        late={late}
+        progress={progress}
+        art={art}
+      />
 
       {facts.length > 0 && (
         <View style={{ flexDirection: "row", gap: 8 }}>
           {facts.map((f) => (
-            <Tile key={f.k} style={{ flex: 1, paddingVertical: 10, paddingHorizontal: 12 }}>
+            <Tile
+              key={f.k}
+              style={{ flex: 1, paddingVertical: 10, paddingHorizontal: 12 }}
+            >
               <Text variant="caption" tone="ink3">
                 {f.k}
               </Text>
               <Text variant="strong">{f.v}</Text>
               {f.note ? (
-                <Text variant="caption" style={{ color: f.note === "On time" ? t.st.present.fg : t.st.late.fg }}>
+                <Text
+                  variant="caption"
+                  style={{
+                    color:
+                      f.note === "On time" ? t.st.present.fg : t.st.late.fg,
+                  }}
+                >
                   {f.note}
                 </Text>
               ) : null}
@@ -214,23 +357,61 @@ export function PunchCard({ data }: { data: Today }) {
         </View>
       )}
 
-      {(punch.onOfficeNetwork || punch.remoteToday || (needsLocation && kind !== "DONE")) && (
+      {(punch.onOfficeNetwork ||
+        punch.remoteToday ||
+        (needsLocation && kind !== "DONE")) && (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-          {punch.onOfficeNetwork && <GlassChip icon={Wifi} label="On office Wi-Fi" />}
-          {punch.remoteToday && <GlassChip icon={House} label={punch.remoteToday === "WFH" ? "WFH approved today" : "On duty today"} />}
-          {needsLocation && !punch.remoteToday && kind !== "DONE" && <GlassChip icon={MapPin} label="Location checked when you punch" />}
+          {punch.onOfficeNetwork && (
+            <GlassChip icon={Wifi} label="On office Wi-Fi" />
+          )}
+          {punch.remoteToday && (
+            <GlassChip
+              icon={House}
+              label={
+                punch.remoteToday === "WFH"
+                  ? "WFH approved today"
+                  : "On duty today"
+              }
+            />
+          )}
+          {needsLocation && !punch.remoteToday && kind !== "DONE" && (
+            <GlassChip icon={MapPin} label="Location checked when you punch" />
+          )}
         </View>
       )}
 
       {kind === "DONE" ? (
-        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, minHeight: 56, borderRadius: 999, backgroundColor: t.sunken }}>
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 8,
+            minHeight: 56,
+            borderRadius: 999,
+            backgroundColor: t.sunken,
+          }}
+        >
           <CircleCheck size={20} color={t.ink2} />
           <Text variant="strong" tone="ink2">
             Done for today
           </Text>
         </View>
       ) : (
-        <SlideToPunch label={label} icon={offDayIn ? (today.holiday ? PartyPopper : Moon) : kind === "IN" ? LogIn : LogOut} busy={busy} onComplete={start} />
+        <SlideToPunch
+          label={label}
+          icon={
+            offDayIn
+              ? today.holiday
+                ? PartyPopper
+                : Moon
+              : kind === "IN"
+                ? LogIn
+                : LogOut
+          }
+          busy={busy}
+          onComplete={start}
+        />
       )}
 
       {step ? (
@@ -240,7 +421,10 @@ export function PunchCard({ data }: { data: Today }) {
       ) : null}
       {error && <Banner>{error}</Banner>}
       {confirmed && !error ? (
-        <View accessibilityLiveRegion="polite" style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+        <View
+          accessibilityLiveRegion="polite"
+          style={{ flexDirection: "row", gap: 8, alignItems: "center" }}
+        >
           <CircleCheck size={16} color={t.st.present.fg} />
           <Text variant="caption" style={{ color: t.st.present.fg, flex: 1 }}>
             {confirmed}
@@ -249,6 +433,7 @@ export function PunchCard({ data }: { data: Today }) {
       ) : null}
 
       <SelfieCamera
+        key={selfieRound}
         open={selfieOpen}
         onCancel={() => {
           setSelfieOpen(false);

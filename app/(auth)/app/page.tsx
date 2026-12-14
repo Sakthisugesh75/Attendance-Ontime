@@ -1,6 +1,7 @@
-import { ArrowLeft, CircleAlert, Download, LogOut, Smartphone } from "lucide-react";
+import { ArrowLeft, CircleAlert, Download, LogOut, Monitor, Smartphone } from "lucide-react";
 import { headers } from "next/headers";
 import Link from "next/link";
+import { InstallAppButton } from "@/components/layout/install-app";
 import { Button } from "@/components/ui/button";
 import { logout } from "@/lib/actions/auth";
 import { fileSize } from "@/lib/file-size";
@@ -13,7 +14,8 @@ export const dynamic = "force-dynamic";
 
 /**
  * Public download page (open to everyone, signed in or not): the Android app file, how to
- * install it, and the iPhone fallback. Share the link /app with staff.
+ * install it, the iPhone fallback, and installing the website as an app on a computer. Share the link
+ * /app with staff.
  */
 export default async function GetAppPage({ searchParams }: { searchParams: Promise<{ blocked?: string }> }) {
   // Sent here by the proxy (proxy.ts): this person's role must use the app on a phone.
@@ -87,6 +89,15 @@ export default async function GetAppPage({ searchParams }: { searchParams: Promi
           Open this site in <span className="font-medium text-ink">Safari</span>, tap <span className="font-medium text-ink">Share</span>, then{" "}
           <span className="font-medium text-ink">Add to Home Screen</span>. The iPhone app will come through the App Store.
         </p>
+      </section>
+
+      <section aria-labelledby="computer-title" className="space-y-3 border-t border-line pt-5">
+        <h2 id="computer-title" className="flex items-center gap-2 text-title-3 text-ink">
+          <Monitor aria-hidden className="size-[18px] text-ink-3" />
+          On a computer (Windows or Mac)
+        </h2>
+        <p className="text-body text-ink-2">Install the website as an app: it opens from the Start menu or taskbar in its own window, with a Punch in / out shortcut.</p>
+        <InstallAppButton />
       </section>
 
       {!blocked && (

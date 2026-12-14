@@ -1,7 +1,7 @@
 import { NotebookPen } from "lucide-react";
 import { DailyReportsView } from "@/components/daily-reports/daily-reports-view";
 import { EmptyState, PageHeader, Panel } from "@/components/layout/page-header";
-import { myReportsData, teamDay } from "@/lib/daily-reports";
+import { myReportsData, pendingReviewsElsewhere, teamDay } from "@/lib/daily-reports";
 import { hasPermission, requireUser, scopeEmployeeIds } from "@/lib/session";
 import { istDate } from "@/lib/time";
 import { pageParams } from "@/lib/validations/daily-reports";
@@ -46,10 +46,13 @@ export default async function DailyReportsPage({ searchParams }: { searchParams:
 
   const today = istDate();
   const date = params.date && params.date <= today ? params.date : today;
-  const [mine, day] = await Promise.all([
+  // Reviewers only ever see the employees in their reach.
+  const reach = view === "team" ? await scopeEmployeeIds(user) : null;
+  const [mine, day, otherPending] = await Promise.all([
     view === "mine" ? myReportsData(user.employeeId!) : null,
-    // Reviewers only ever see the employees in their reach.
-    view === "team" ? scopeEmployeeIds(user).then((reach) => teamDay(date, reach)) : null,
+    view === "team" ? teamDay(date, reach) : null,
+    // Reports still waiting for review on other days, so the per-day inbox can surface stragglers.
+    view === "team" ? pendingReviewsElsewhere({ date, reach, excludeEmployeeId: user.isSuperAdmin ? null : user.employeeId }) : null,
   ]);
 
   return (
@@ -59,6 +62,7 @@ export default async function DailyReportsPage({ searchParams }: { searchParams:
       today={today}
       mine={mine ? { data: mine, initialDate: date } : null}
       team={day ? { day, currentEmployeeId: user.employeeId, isSuperAdmin: user.isSuperAdmin } : null}
+      otherPending={otherPending}
       canSeeHistory={hasPermission(user, "reports.view")}
     />
   );
