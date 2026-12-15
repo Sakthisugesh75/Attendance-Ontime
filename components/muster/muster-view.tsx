@@ -27,6 +27,7 @@ export function MusterView({
   initialQuery,
   canEdit,
   canExport,
+  leaveTypes = [],
 }: {
   data: MusterData;
   departments: { id: number; name: string }[];
@@ -37,6 +38,8 @@ export function MusterView({
   initialQuery: string;
   canEdit: boolean;
   canExport: boolean;
+  /** For bulk marking leave: the type it comes out of */
+  leaveTypes?: { id: number; name: string; isPaid: boolean }[];
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -265,7 +268,7 @@ export function MusterView({
       </section>
 
       <DaySheet target={open} onClose={() => setOpen(null)} />
-      {canEdit && <BulkMarkDialog open={bulkOpen} onOpenChange={setBulkOpen} employees={data.rows.map((r) => ({ id: r.id, name: r.name, code: r.code }))} today={data.today} month={data.month} />}
+      {canEdit && <BulkMarkDialog open={bulkOpen} onOpenChange={setBulkOpen} employees={data.rows.map((r) => ({ id: r.id, name: r.name, code: r.code }))} today={data.today} month={data.month} leaveTypes={leaveTypes} />}
     </div>
   );
 }

@@ -61,7 +61,13 @@ async function leaveIndex(ids: number[], from: string, to: string): Promise<Map<
     const start = dbToYmd(r.fromDate) < from ? from : dbToYmd(r.fromDate);
     const end = dbToYmd(r.toDate) > to ? to : dbToYmd(r.toDate);
     for (let d = start; d <= end; d = addDays(d, 1)) {
-      map.set(`${r.employeeId}:${d}`, { code: r.leaveType?.code ?? null, name: r.leaveType?.name ?? null, paid: r.leaveType?.isPaid ?? true, half: r.halfDay !== null });
+      const key = `${r.employeeId}:${d}`;
+      const next: LeaveInfo = { code: r.leaveType?.code ?? null, name: r.leaveType?.name ?? null, paid: r.leaveType?.isPaid ?? true, half: r.halfDay !== null };
+      const other = map.get(key);
+      // The other half of the same day: together a full day of leave (named after both types).
+      if (other?.half && next.half) {
+        map.set(key, { code: other.code === next.code ? next.code : `${other.code ?? ""}+${next.code ?? ""}`, name: other.name === next.name ? next.name : `${other.name} + ${next.name}`, paid: other.paid && next.paid, half: false, mixed: other.paid !== next.paid });
+      } else map.set(key, next);
     }
   }
   return map;

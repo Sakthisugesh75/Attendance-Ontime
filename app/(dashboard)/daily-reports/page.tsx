@@ -50,7 +50,7 @@ export default async function DailyReportsPage({ searchParams }: { searchParams:
   const reach = view === "team" ? await scopeEmployeeIds(user) : null;
   const [mine, day, otherPending] = await Promise.all([
     view === "mine" ? myReportsData(user.employeeId!) : null,
-    view === "team" ? teamDay(date, reach) : null,
+    view === "team" ? teamDay(date, reach, undefined, user.isSuperAdmin ? null : user.employeeId) : null,
     // Reports still waiting for review on other days, so the per-day inbox can surface stragglers.
     view === "team" ? pendingReviewsElsewhere({ date, reach, excludeEmployeeId: user.isSuperAdmin ? null : user.employeeId }) : null,
   ]);

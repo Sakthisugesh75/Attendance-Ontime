@@ -12,5 +12,11 @@ export default defineConfig({
   test: {
     include: ["tests/unit/**/*.test.ts"],
     environment: "node",
+    experimental: {
+      // Vitest 5 caches transformed files in node_modules/.vitest-cache between runs. A stale entry
+      // there made every file fail at describe() with "Cannot read properties of undefined (reading
+      // 'config')" (vitest loaded twice) until the cache was cleared. Off: a few seconds slower, reliable.
+      fsModuleCache: false,
+    },
   },
 });

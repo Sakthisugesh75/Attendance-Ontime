@@ -26,18 +26,20 @@ export function BulkMarkDialog({
   employees,
   today,
   month,
+  leaveTypes,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   employees: { id: number; name: string; code: string }[];
   today: string;
   month: string;
+  leaveTypes: { id: number; name: string; isPaid: boolean }[];
 }) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [formError, setFormError] = useState("");
   const initialDate = today.startsWith(month) ? today : `${month}-01` < today ? `${month}-01` : today;
-  const defaults: BulkMarkInput = { date: initialDate, scope: "ALL", employeeIds: [], action: "PRESENT_SHIFT", reason: "" };
+  const defaults: BulkMarkInput = { date: initialDate, scope: "ALL", employeeIds: [], action: "PRESENT_SHIFT", leaveTypeId: null, reason: "" };
   const form = useForm<BulkMarkInput>({ resolver: zodResolver(bulkMarkSchema), defaultValues: defaults });
   const { register, control, watch, formState } = form;
   const errors = formState.errors;
@@ -113,10 +115,37 @@ export function BulkMarkDialog({
               />
             </div>
           </div>
+          {watch("action") === "LEAVE" && (
+            <div className="space-y-1.5">
+              <Label htmlFor="bulk-leave-type">Leave type</Label>
+              <Controller
+                control={control}
+                name="leaveTypeId"
+                render={({ field }) => (
+                  <Select value={field.value ? String(field.value) : ""} onValueChange={(v) => field.onChange(Number(v))}>
+                    <SelectTrigger id="bulk-leave-type" className="w-full" aria-invalid={!!errors.leaveTypeId}>
+                      <SelectValue placeholder="Pick a leave type" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {leaveTypes.map((t) => (
+                        <SelectItem key={t.id} value={String(t.id)}>
+                          {t.name}
+                          {t.isPaid ? "" : " (unpaid)"}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              />
+              {err(errors.leaveTypeId?.message)}
+            </div>
+          )}
           <p className="-mt-2 text-caption text-ink-3">
             {watch("action") === "PRESENT_SHIFT"
               ? "Fills each person's shift start and end for that weekday. Punches already recorded are kept."
-              : "Sets the status for the day. Punches already recorded are kept."}
+              : watch("action") === "LEAVE"
+                ? "Records an approved leave for each person, out of their balance for this type. Anyone without enough balance is skipped and listed."
+                : "Sets the status for the day. Punches already recorded are kept."}
           </p>
 
           <div className="space-y-1.5">

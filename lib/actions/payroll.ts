@@ -9,6 +9,7 @@ import type { Adjustment } from "@/lib/payroll/calculate";
 import { dropSheet, readSheet, SheetError, storeSheet, type StoredSheet } from "@/lib/payroll/import";
 import { buildImportRows, codeFromHeader, duplicateRows, type ImportRow } from "@/lib/payroll/import-map";
 import { employedDaysIn, employeePay, payrollSettings, payslipsUsing, type EmployeePay } from "@/lib/payroll/queries";
+import { lockNotBefore } from "@/lib/payroll/lock";
 import { computeMonth, detailsFor, payslipData, recalculate, toJson } from "@/lib/payroll/run";
 import { readAdjustments, readDetails } from "@/lib/payroll/types";
 import { prisma } from "@/lib/prisma";
@@ -68,11 +69,22 @@ async function manager(employeeId?: number, { readOnly = false } = {}): Promise<
   return { actor, reach };
 }
 
+/**
+ * Company-wide pay settings (salary parts, how pay is worked out) change everyone's pay, so only a
+ * payroll manager who looks after the whole company may change them: a manager limited to part of
+ * the team could otherwise change pay outside it, or their own (e.g. HRA as a percent of Basic).
+ */
+async function companyWide() {
+  const m = await manager();
+  if (m.reach !== null) throw new Forbidden("Only a payroll admin who looks after the whole company can change company-wide pay settings.");
+  return m;
+}
+
 // ---- Salary parts ------------------------------------------------------------------
 
 export async function saveComponent(id: number | null, input: ComponentInput): Promise<PayrollResult> {
   return guarded("saveComponent", async () => {
-    const { actor } = await manager();
+    const { actor } = await companyWide();
     if (id !== null) z.number().int().positive().parse(id);
     const parsed = componentSchema.safeParse(input);
     if (!parsed.success) return firstIssue(parsed.error);
@@ -100,7 +112,7 @@ export async function saveComponent(id: number | null, input: ComponentInput): P
 
 export async function deleteComponent(id: number): Promise<PayrollResult> {
   return guarded("deleteComponent", async () => {
-    const { actor } = await manager();
+    const { actor } = await companyWide();
     z.number().int().positive().parse(id);
     const c = await prisma.payComponent.findUnique({ where: { id }, include: { _count: { select: { lines: true } } } });
     if (!c) return fail("This salary part no longer exists.");
@@ -117,7 +129,7 @@ export async function deleteComponent(id: number): Promise<PayrollResult> {
 /** Adds Basic, HRA, Special allowance, PF, ESI, professional tax and TDS when there are no parts yet. */
 export async function addDefaultComponents(): Promise<PayrollResult> {
   return guarded("addDefaultComponents", async () => {
-    const { actor } = await manager();
+    const { actor } = await companyWide();
     if (await prisma.payComponent.count()) return fail("Salary parts already exist. Add any others one by one.");
     const parts = DEFAULT_COMPONENTS.map((c) => componentSchema.parse(c));
     await prisma.$transaction(async (tx) => {
@@ -132,7 +144,7 @@ export async function addDefaultComponents(): Promise<PayrollResult> {
 
 export async function savePayrollSettings(input: z.input<typeof payrollSettingsSchema>): Promise<PayrollResult> {
   return guarded("savePayrollSettings", async () => {
-    const { actor } = await manager();
+    const { actor } = await companyWide();
     const parsed = payrollSettingsSchema.safeParse(input);
     if (!parsed.success) return firstIssue(parsed.error);
     const before = await payrollSettings();
@@ -164,10 +176,13 @@ export async function saveSalary(employeeId: number, input: SalaryInput): Promis
     if (!e) return fail("This person no longer exists.");
     const locked = await prisma.payrollRun.findFirst({ where: { status: "LOCKED", month: { gte: v.effectiveFrom.slice(0, 7) }, payslips: { some: { employeeId } } }, select: { month: true } });
     if (locked) return fail(`${monthLabel(locked.month)} is already locked for ${e.fullName}. Pick a date after it.`, "effectiveFrom");
-    const parts = await prisma.payComponent.findMany({ where: { isActive: true, calc: "FIXED" }, select: { id: true, name: true } });
+    const parts = await prisma.payComponent.findMany({ where: { isActive: true, calc: "FIXED" }, select: { id: true, name: true, isBasic: true, kind: true } });
     const allowed = new Set(parts.map((p) => p.id));
     const lines = v.amounts.filter((a) => allowed.has(a.componentId) && a.amount > 0);
     if (!lines.length) return fail("Enter at least one amount.");
+    // PF, ESI wages, gratuity and percent-of-Basic parts all work from Basic: without it they'd quietly be 0.
+    const basic = parts.find((p) => p.isBasic && p.kind === "EARNING");
+    if (basic && !lines.some((l) => l.componentId === basic.id)) return fail(`Enter the ${basic.name}. PF, gratuity and parts worked out as a percent of it need it.`);
     const exists = await prisma.salaryStructure.findUnique({ where: { employeeId_effectiveFrom: { employeeId, effectiveFrom: ymdToDb(v.effectiveFrom) } }, include: { lines: true } });
     await prisma.$transaction(async (tx) => {
       if (exists) await tx.salaryStructure.delete({ where: { id: exists.id } });
@@ -356,6 +371,8 @@ export async function lockPayroll(month: string): Promise<PayrollResult> {
     const { actor, run } = await wholeRun(month);
     if (run.status === "LOCKED") return fail(`${monthLabel(month)} is already locked.`);
     if (!run.payslips.length) return fail("There are no payslips to lock. Calculate the month first.");
+    const wait = lockNotBefore(month, istDate(), (await payrollSettings()).lockFromDay);
+    if (wait) return fail(`${monthLabel(month)} can be locked from ${formatDate(wait)}, once its attendance is complete. Change this in Payroll → Setup.`);
     const updated = await prisma.$transaction(async (tx) => {
       const r = await tx.payrollRun.updateMany({ where: { id: run.id, status: "DRAFT" }, data: { status: "LOCKED", lockedAt: new Date(), lockedById: actor.id, lockedByName: actor.name } });
       if (!r.count) return false;
@@ -476,8 +493,9 @@ export async function saveSalaryImport(input: ImportInput, options: { replaceDra
 
     const dates = monthDates(v.month);
     const ids = ok.map((r) => r.employeeId!);
-    const [people, allComponents] = await Promise.all([detailsFor(ids), prisma.payComponent.findMany({ select: { id: true, code: true, calc: true } })]);
+    const [people, allComponents] = await Promise.all([detailsFor(ids), prisma.payComponent.findMany({ select: { id: true, code: true, calc: true, prorate: true } })]);
     const fixed = new Set(allComponents.filter((c) => c.calc === "FIXED").map((c) => c.id));
+    const prorated = new Set(allComponents.filter((c) => c.prorate).map((c) => c.id));
     const taken = new Set(allComponents.map((c) => c.code));
     const maxSort = (await prisma.payComponent.aggregate({ _max: { sortOrder: true } }))._max.sortOrder ?? 0;
 
@@ -497,6 +515,7 @@ export async function saveSalaryImport(input: ImportInput, options: { replaceDra
           await writeAudit({ actorId: actor.id, action: "CREATE", entity: "PayComponent", entityId: part.id, after: { name: part.name, code, kind: part.kind, from: "salary sheet import" } }, tx);
           newIds.set(col, { id: part.id, code });
           fixed.add(part.id);
+          prorated.add(part.id);
         }
 
         if (existing) await tx.payrollRun.delete({ where: { id: existing.id } });
@@ -532,7 +551,16 @@ export async function saveSalaryImport(input: ImportInput, options: { replaceDra
           });
 
           if (opts.setSalary) {
-            const amounts = lines.filter((l) => l.componentId !== null && fixed.has(l.componentId));
+            // The sheet shows what was paid that month. A month with loss of pay or a part-month is
+            // scaled back up to the full-month salary (parts paid in full stay as they are).
+            if (payable <= 0) {
+              salariesSkipped++;
+              continue;
+            }
+            const scale = payable < dates.length ? dates.length / payable : 1;
+            const amounts = lines
+              .filter((l) => l.componentId !== null && fixed.has(l.componentId))
+              .map((l) => ({ ...l, amount: prorated.has(l.componentId!) ? Math.round(l.amount * scale * 100) / 100 : l.amount }));
             if (!amounts.length) continue;
             const from = ymdToDb(dates[0]!);
             const clash = await tx.salaryStructure.findUnique({ where: { employeeId_effectiveFrom: { employeeId: r.employeeId!, effectiveFrom: from } } });

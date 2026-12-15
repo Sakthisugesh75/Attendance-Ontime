@@ -16,7 +16,9 @@ import { nextEmployeeCode } from "@/lib/employees";
 import { looksLikeImage } from "@/lib/upload-guards";
 import { prisma } from "@/lib/prisma";
 import { actionUser, Forbidden, hasPermission, scopeEmployeeIds, type SessionUser } from "@/lib/session";
-import { addDays, dbToYmd, istDate, ymdToDb } from "@/lib/time";
+import { addDays, dbToYmd, istDate, monthLabel, ymdToDb } from "@/lib/time";
+import { recountLeaves } from "@/lib/leave-recount";
+import { eachDate } from "@/lib/validations/requests";
 import { accountRankError, grantError } from "@/lib/validations/access";
 import { employeeSchema, type EmployeeInput, type EmployeeValues } from "@/lib/validations/employee";
 
@@ -298,6 +300,9 @@ export async function updateEmployee(id: number, input: EmployeeInput): Promise<
     const shiftChanged = current?.shiftId !== v.shiftId;
     const shiftFrom = shiftChanged ? v.shiftEffectiveFrom || today : null;
     if (shiftFrom && shiftFrom < v.joiningDate) return fail("The new shift can't start before the joining date.", "shiftEffectiveFrom");
+    const moveFrom = v.moveEffectiveFrom || today;
+    if (moveFrom < v.joiningDate) return fail("The move can't take effect before the joining date.", "moveEffectiveFrom");
+    let moved = false;
 
     let password: string | undefined;
     await prisma.$transaction(async (tx) => {
@@ -350,6 +355,24 @@ export async function updateEmployee(id: number, input: EmployeeInput): Promise<
           branchId,
         },
       });
+      // A move is kept with its date, so earlier days keep the old branch's holidays and weekly offs.
+      if (before.branchId !== branchId || before.departmentId !== departmentId || before.designationId !== designationId) {
+        moved = true;
+        const lockedMonth = await tx.payrollRun.findFirst({ where: { status: "LOCKED", month: { gte: moveFrom.slice(0, 7) }, payslips: { some: { employeeId: id } } }, select: { month: true } });
+        if (lockedMonth) throw new Forbidden(`Payroll for ${monthLabel(lockedMonth.month)} is locked for ${v.fullName}, so the move must take effect after that month.`);
+        if (!(await tx.employeePlacement.count({ where: { employeeId: id } }))) {
+          await tx.employeePlacement.create({
+            data: { employeeId: id, effectiveFrom: ymdToDb(v.joiningDate), branchId: before.branchId, departmentId: before.departmentId, designationId: before.designationId },
+          });
+        }
+        const placed = { branchId, departmentId, designationId };
+        await tx.employeePlacement.deleteMany({ where: { employeeId: id, effectiveFrom: { gt: ymdToDb(moveFrom) } } });
+        await tx.employeePlacement.upsert({
+          where: { employeeId_effectiveFrom: { employeeId: id, effectiveFrom: ymdToDb(moveFrom) } },
+          create: { employeeId: id, effectiveFrom: ymdToDb(moveFrom), ...placed },
+          update: placed,
+        });
+      }
       await tx.employeePunchBranch.deleteMany({ where: { employeeId: id } });
       if (punchBranchIds.length) await tx.employeePunchBranch.createMany({ data: punchBranchIds.map((b) => ({ employeeId: id, branchId: b })) });
 
@@ -375,7 +398,7 @@ export async function updateEmployee(id: number, input: EmployeeInput): Promise<
           entity: "Employee",
           entityId: id,
           before: { ...snapshot(before), shiftId: current?.shiftId ?? null, punchBranchIds: beforePunchBranches, login: beforeLogin },
-          after: { ...snapshot(after), shiftId: v.shiftId, shiftFrom, punchBranchIds: [...punchBranchIds].sort((a, b) => a - b), login: afterLogin },
+          after: { ...snapshot(after), shiftId: v.shiftId, shiftFrom, ...(moved && { moveFrom }), punchBranchIds: [...punchBranchIds].sort((a, b) => a - b), login: afterLogin },
         },
         tx,
       );
@@ -386,16 +409,18 @@ export async function updateEmployee(id: number, input: EmployeeInput): Promise<
       dbToYmd(before.joiningDate) !== v.joiningDate ? [dbToYmd(before.joiningDate), v.joiningDate].sort()[0]! : null,
       (before.exitDate ? dbToYmd(before.exitDate) : "") !== v.exitDate ? [before.exitDate ? dbToYmd(before.exitDate) : today, v.exitDate || today].sort()[0]! : null,
       shiftFrom,
-      // Moving branch changes which holidays apply from today on (stored past days stay as they were).
-      before.branchId !== branchId ? today : null,
+      // A move changes which holidays and weekly offs apply from its date on.
+      moved ? moveFrom : null,
     ]
       .filter((d): d is string => !!d)
       .sort()[0];
     if (changedFrom) await recomputeRange(id, changedFrom, today);
+    // Approved leaves after a move may now fall on other holidays or weekly offs.
+    const recounted = moved ? await recountLeaves(eachDate(moveFrom, addDays(moveFrom > today ? moveFrom : today, 400)), actor.id, "Moved to another branch, department or designation", id) : 0;
 
     revalidatePath("/employees");
     revalidatePath(`/employees/${id}`);
-    return { ok: true, id, message: "Changes saved", tempPassword: password };
+    return { ok: true, id, message: recounted ? `Changes saved · ${recounted} approved leave${recounted === 1 ? "" : "s"} counted again` : "Changes saved", tempPassword: password };
   } catch (err) {
     if (err instanceof Forbidden || err instanceof BadRole) return fail(err.message);
     const unique = uniqueError(err);

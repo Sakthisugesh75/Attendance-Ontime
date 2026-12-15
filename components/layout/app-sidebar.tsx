@@ -40,7 +40,7 @@ function IstClock() {
 }
 
 /** `access` only decides which links show; every page and action checks permissions again on the server. */
-export function AppSidebar({ company, logo, access, roleName }: { company: string; logo: string | null; access: NavAccess; roleName: string }) {
+export function AppSidebar({ company, logo, access, roleName, badges = {} }: { company: string; logo: string | null; access: NavAccess; roleName: string; badges?: Record<string, { count: number; label: string }> }) {
   const pathname = usePathname();
   return (
     <Sidebar collapsible="icon" variant="floating">
@@ -74,6 +74,7 @@ export function AppSidebar({ company, logo, access, roleName }: { company: strin
               <SidebarMenu className="gap-0.5">
                 {items.map((item) => {
                   const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
+                  const badge = badges[item.href];
                   return (
                     <SidebarMenuItem key={item.href}>
                       <SidebarMenuButton
@@ -85,6 +86,12 @@ export function AppSidebar({ company, logo, access, roleName }: { company: strin
                         <NavLink href={item.href}>
                           <item.icon />
                           <span>{item.label}</span>
+                          {badge && badge.count > 0 && (
+                            <span className="ml-auto grid h-5 min-w-5 place-items-center rounded-full bg-butter px-1.5 text-[11px] font-semibold text-on-butter tabular-nums group-data-[collapsible=icon]:hidden">
+                              {badge.count > 99 ? "99+" : badge.count}
+                              <span className="sr-only">, {badge.count} {badge.label}</span>
+                            </span>
+                          )}
                         </NavLink>
                       </SidebarMenuButton>
                     </SidebarMenuItem>

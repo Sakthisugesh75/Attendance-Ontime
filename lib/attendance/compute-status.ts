@@ -58,12 +58,33 @@ export interface DayResult {
 
 const EMPTY = { workedMinutes: 0, lateMinutes: 0, earlyLeaveMinutes: 0, overtimeMinutes: 0 };
 
+/** Statuses that mean no work was done that day: an override to one of these pays no overtime. */
+const NOT_WORKED = new Set<AttendanceStatus>(["ABSENT", "LEAVE", "HOLIDAY", "WEEKLY_OFF", "NOT_JOINED", "EXITED"]);
+
+/**
+ * An HR override keeps the measured times, minus what contradicts the chosen status: only a LATE
+ * override keeps late minutes (so a day marked Present is not counted in the late report), and a
+ * day marked as not worked keeps no overtime or early leaving.
+ */
+function overridden(measured: Omit<DayResult, "status">, status: AttendanceStatus): DayResult {
+  const late = status === "LATE" ? measured.lateMinutes : 0;
+  const idle = NOT_WORKED.has(status);
+  return {
+    ...measured,
+    status,
+    lateMinutes: late,
+    earlyLeaveMinutes: idle ? 0 : measured.earlyLeaveMinutes,
+    overtimeMinutes: idle ? 0 : measured.overtimeMinutes,
+    flags: measured.flags.filter((f) => (f !== "LATE" || late > 0) && (!idle || f !== "EARLY_LEAVE")),
+  };
+}
+
 /**
  * The single source of truth for a day's attendance status. Pure: no I/O, no clock.
  *
  * Order of rules:
  * 1. Outside employment dates -> NOT_JOINED / EXITED (never absent or leave).
- * 2. HR override -> that status (times still measured).
+ * 2. HR override -> that status (times still measured; see overridden()).
  * 3. Approved full-day leave -> LEAVE.
  * 4. No punch: holiday -> HOLIDAY, weekly off -> WEEKLY_OFF, WFH -> WFH, on duty -> ON_DUTY,
  *    day not over -> null, otherwise ABSENT (a half-day leave with no punch -> LEAVE + HALF_DAY_LEAVE).
@@ -80,7 +101,7 @@ export function computeDayStatus(input: DayInput): DayResult {
   if (input.exitDate && date > input.exitDate) return { status: "EXITED", ...EMPTY, flags: [] };
 
   const measured = measure(input);
-  if (input.override) return { ...measured, status: input.override };
+  if (input.override) return overridden(measured, input.override);
 
   if (approved.leave === "FULL") return { status: "LEAVE", ...EMPTY, flags: [] };
 
@@ -141,6 +162,8 @@ function measure(input: DayInput): Omit<DayResult, "status"> {
   const end = punchOut ?? (input.dayOver ? null : (input.nowMinutes ?? null));
   if (punchOut === null && !input.dayOver) flags.push("IN_PROGRESS");
   const workedMinutes = end !== null ? Math.max(0, end - punchIn) : 0;
+  // Set before any early return, so a half-day leave is shown (and counted) whatever the shift.
+  if (approved.leave && approved.leave !== "FULL") flags.push("HALF_DAY_LEAVE");
 
   const offDay = input.holiday !== null || input.weeklyOff;
   if (offDay) {
@@ -154,7 +177,6 @@ function measure(input: DayInput): Omit<DayResult, "status"> {
   const permission = approved.permission;
   const halfFirst = approved.leave === "FIRST";
   const halfSecond = approved.leave === "SECOND";
-  if (approved.leave && approved.leave !== "FULL") flags.push("HALF_DAY_LEAVE");
 
   // Late: after start + grace. A first-half leave or a permission starting at/before start excuses it.
   let lateMinutes = punchIn > timing.start + rules.graceMinutes ? punchIn - timing.start : 0;
@@ -176,8 +198,11 @@ function measure(input: DayInput): Omit<DayResult, "status"> {
         flags.push("EARLY_LEAVE");
       }
     }
-    // Overtime is the time worked beyond shift end + threshold.
-    overtimeMinutes = Math.max(0, punchOut - (timing.end + rules.overtimeAfterMinutes));
+    // Overtime is the time worked beyond shift end + threshold, but only beyond a full shift's worth of
+    // work: staying late after arriving late (or after a short day) makes up time, it isn't overtime.
+    const afterEnd = punchOut - (timing.end + rules.overtimeAfterMinutes);
+    const beyondShift = workedMinutes - Math.max(timing.end - timing.start, timing.fullDayMinutes);
+    overtimeMinutes = Math.max(0, Math.min(afterEnd, beyondShift));
   }
 
   return { workedMinutes, lateMinutes, earlyLeaveMinutes, overtimeMinutes, flags };

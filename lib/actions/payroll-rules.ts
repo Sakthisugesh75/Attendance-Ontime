@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { writeAudit } from "@/lib/audit";
 import { mergeRules, patchSections, resetRules, ruleIssueText, RULE_SECTIONS, SECTION_LABEL, type RuleSection } from "@/lib/payroll/statutory-form";
-import { actionUser, Forbidden } from "@/lib/session";
+import { actionUser, Forbidden, scopeEmployeeIds } from "@/lib/session";
 import { getSetting, setSetting } from "@/lib/settings";
 import { statutorySchema, type StatutoryRules } from "@/lib/validations/payroll-statutory";
 
@@ -34,6 +34,8 @@ const pick = (rules: StatutoryRules, keys: string[]) => Object.fromEntries(keys.
 export async function saveStatutoryRules(patch: Record<string, unknown>): Promise<RulesResult> {
   return guarded("saveStatutoryRules", async () => {
     const actor = await actionUser("payroll.manage");
+    // Company-wide: not for a manager limited to part of the team (see companyWide in payroll.ts).
+    if ((await scopeEmployeeIds(actor)) !== null) throw new Forbidden("Only a payroll admin who looks after the whole company can change the government rules.");
     if (typeof patch !== "object" || patch === null || Array.isArray(patch)) return fail("Nothing to save.");
     const keys = patchSections(patch);
     if (!keys.length) return fail("Nothing to save.");
@@ -64,6 +66,8 @@ export async function saveStatutoryRules(patch: Record<string, unknown>): Promis
 export async function resetStatutoryRules(section: RuleSection | "all"): Promise<RulesResult> {
   return guarded("resetStatutoryRules", async () => {
     const actor = await actionUser("payroll.manage");
+    // Company-wide: not for a manager limited to part of the team (see companyWide in payroll.ts).
+    if ((await scopeEmployeeIds(actor)) !== null) throw new Forbidden("Only a payroll admin who looks after the whole company can change the government rules.");
     z.enum([...RULE_SECTIONS, "all"]).parse(section);
     const before = await getSetting("statutory");
     const rules = statutorySchema.parse(resetRules(before, section));

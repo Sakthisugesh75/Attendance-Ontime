@@ -21,7 +21,7 @@ export async function GET(req: NextRequest) {
       const date = asked && YMD.test(asked) && asked <= today ? asked : today;
       const reach = await scopeEmployeeIds(user);
       const [day, otherPending] = await Promise.all([
-        teamDay(date, reach),
+        teamDay(date, reach, undefined, user.isSuperAdmin ? null : user.employeeId),
         pendingReviewsElsewhere({ date, reach, excludeEmployeeId: user.isSuperAdmin ? null : user.employeeId }),
       ]);
       return ok({ today, day, otherPending, currentEmployeeId: user.employeeId, isSuperAdmin: user.isSuperAdmin });

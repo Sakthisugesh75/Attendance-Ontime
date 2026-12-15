@@ -13,7 +13,7 @@ export async function GET(req: NextRequest) {
       const parsed = approvalParams.safeParse(Object.fromEntries(req.nextUrl.searchParams));
       if (!parsed.success) return fail("invalid", "Pick a valid filter.");
       const params = parsed.data;
-      const { rows, open } = await listApprovals(params, await scopeEmployeeIds(user));
+      const { rows, open } = await listApprovals(params, await scopeEmployeeIds(user), user);
       const level = approverLevel(user);
       // Per row: can THIS person decide it now (the approval step, and never their own request unless
       // a Super Admin), and who it is waiting for, so the app doesn't count or offer what only an admin can do.

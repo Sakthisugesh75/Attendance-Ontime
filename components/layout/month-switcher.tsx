@@ -146,7 +146,7 @@ export function MonthSwitcher({
         <button
           type="button"
           onClick={() => go(current)}
-          className="rise h-8 rounded-full bg-brand px-3 text-xs font-semibold text-brand-foreground shadow-xs transition-transform hover:-translate-y-px"
+          className="rise h-8 rounded-full border border-line bg-glass px-3 text-xs font-semibold text-ink shadow-xs transition-transform hover:-translate-y-px"
         >
           This month
         </button>

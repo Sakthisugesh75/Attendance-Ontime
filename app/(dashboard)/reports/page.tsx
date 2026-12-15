@@ -33,6 +33,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
     // Branch filter only when there's a choice (a branch HR sees just their branches).
     branches: user.branchIds && !user.isSuperAdmin ? branches.filter((b) => user.branchIds!.includes(b.id)) : branches,
     canExport: hasPermission(user, "reports.export"),
+    canReview: hasPermission(user, "dailyreports.review"),
     employees: employees.map((e) => ({ id: e.id, name: e.fullName, code: e.code, departmentId: e.departmentId, branchId: e.branchId })),
   };
 

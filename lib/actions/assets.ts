@@ -7,7 +7,7 @@ import { writeAudit } from "@/lib/audit";
 import { notifyUsers } from "@/lib/notifications";
 import { prisma } from "@/lib/prisma";
 import { actionUser, canReachEmployee, Forbidden, type SessionUser } from "@/lib/session";
-import { formatDate, istDate, ymdToDb } from "@/lib/time";
+import { dbToYmd, formatDate, istDate, ymdToDb } from "@/lib/time";
 import { assetSchema, assignSchema, CONDITION_LABEL, returnSchema, statusSchema, type AssetInput } from "@/lib/validations/assets";
 
 export type AssetResult = { ok: true; message: string } | { ok: false; error: string; field?: string };
@@ -69,11 +69,13 @@ export async function assignAsset(id: number, input: { employeeId: number; date:
     if (!(await reaches(actor, v.employeeId))) return fail("Pick an employee from your team.", "employeeId");
     const [asset, emp] = await Promise.all([
       prisma.asset.findUnique({ where: { id } }),
-      prisma.employee.findFirst({ where: { id: v.employeeId, deletedAt: null }, select: { id: true, fullName: true, userId: true } }),
+      prisma.employee.findFirst({ where: { id: v.employeeId, deletedAt: null }, select: { id: true, fullName: true, userId: true, status: true, exitDate: true } }),
     ]);
     if (!asset) return fail("This asset no longer exists.");
     if (asset.status !== "AVAILABLE") return fail("Only assets in store can be handed over. Take it back first.");
     if (!emp) return fail("Pick a valid employee.", "employeeId");
+    // Nothing is handed to someone who has left (or leaves before the hand-over date).
+    if (emp.status === "EXITED" || (emp.exitDate && dbToYmd(emp.exitDate) < v.date)) return fail(`${emp.fullName} has left. Pick someone still working here.`, "employeeId");
     await prisma.$transaction(async (tx) => {
       const r = await tx.asset.updateMany({ where: { id, status: "AVAILABLE" }, data: { status: "ASSIGNED", employeeId: emp.id, assignedAt: ymdToDb(v.date) } });
       if (!r.count) throw new Forbidden("Someone else changed this asset a moment ago. Refresh and try again.");

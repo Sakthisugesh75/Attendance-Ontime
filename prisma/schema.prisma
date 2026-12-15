@@ -245,6 +245,7 @@ model Employee {
   manager       Employee?             @relation("reports", fields: [managerId], references: [id])
   reports       Employee[]            @relation("reports")
   shifts        ShiftAssignment[]
+  placements    EmployeePlacement[]
   attendance    AttendanceRecord[]
   requests      AttendanceRequest[]
   balances      LeaveBalance[]
@@ -299,6 +300,22 @@ model ShiftDay {
   shift Shift @relation(fields: [shiftId], references: [id], onDelete: Cascade)
 
   @@unique([shiftId, weekday])
+}
+
+/// Branch, department and designation from a date on, so past days keep the holidays and weekly
+/// offs of where the person was then. No rows = the employee's current fields for every day.
+model EmployeePlacement {
+  id            Int      @id @default(autoincrement())
+  employeeId    Int
+  effectiveFrom DateTime @db.Date
+  branchId      Int?
+  departmentId  Int?
+  designationId Int?
+  createdAt     DateTime @default(now()) @db.DateTime(3)
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([employeeId, effectiveFrom])
 }
 
 model ShiftAssignment {
@@ -511,6 +528,8 @@ model LeaveType {
   /// (balance, attendance and payroll). Off = they stay weekly offs / holidays.
   sandwichWeeklyOffs Boolean @default(false)
   sandwichHolidays   Boolean @default(false)
+  /// In the joining year the quota is cut to the months left (joined after the 15th: from the next month)
+  prorateJoiners     Boolean @default(true)
 
   balances     LeaveBalance[]
   requests     AttendanceRequest[]
@@ -1090,10 +1109,11 @@ model Payslip {
   runId         Int
   employeeId    Int
   /// Days in the month (or the fixed divisor), days employed, payable and loss-of-pay days
-  monthDays     Decimal       @db.Decimal(5, 1)
-  employedDays  Decimal       @db.Decimal(5, 1)
-  payableDays   Decimal       @db.Decimal(5, 1)
-  lopDays       Decimal       @db.Decimal(5, 1)
+  /// Two decimals: on a 26- or 30-day basis a joiner's days are fractions (25.33), kept as paid.
+  monthDays     Decimal       @db.Decimal(6, 2)
+  employedDays  Decimal       @db.Decimal(6, 2)
+  payableDays   Decimal       @db.Decimal(6, 2)
+  lopDays       Decimal       @db.Decimal(6, 2)
   overtimeHours Decimal       @default(0) @db.Decimal(7, 2)
   gross         Decimal       @db.Decimal(12, 2)
   deductions    Decimal       @db.Decimal(12, 2)

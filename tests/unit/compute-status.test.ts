@@ -96,6 +96,14 @@ describe("punctuality", () => {
   it("ignores leaving within the early-leave threshold", () => {
     expect(computeDayStatus(day({ punchIn: t("09:20"), punchOut: t("18:20") })).earlyLeaveMinutes).toBe(0);
   });
+  it("counts no overtime for staying late after a late start or a short day", () => {
+    // In 11:30, out 20:00: 8.5 h worked, less than the 9 h shift, so the late stay only makes up time
+    expect(computeDayStatus(day({ punchIn: t("11:30"), punchOut: t("20:00") })).overtimeMinutes).toBe(0);
+    // In 10:00, out 20:00: 10 h worked, 1 h beyond the shift; 1 h beyond shift end + 30 min
+    expect(computeDayStatus(day({ punchIn: t("10:00"), punchOut: t("20:00") })).overtimeMinutes).toBe(60);
+    // Half day (in 16:00, out 20:00): no overtime
+    expect(computeDayStatus(day({ punchIn: t("16:00"), punchOut: t("20:00") })).overtimeMinutes).toBe(0);
+  });
   it("counts overtime beyond shift end + 30 minutes", () => {
     expect(computeDayStatus(day({ punchIn: t("09:30"), punchOut: t("19:00") })).overtimeMinutes).toBe(0);
     expect(computeDayStatus(day({ punchIn: t("09:30"), punchOut: t("19:45") })).overtimeMinutes).toBe(45);
@@ -160,10 +168,23 @@ describe("off days and overrides", () => {
     expect(r.overtimeMinutes).toBe(240);
     expect(r.flags).toContain("WORKED_ON_OFF_DAY");
   });
-  it("uses an HR override but keeps the measured times", () => {
+  it("uses an HR override, keeping worked time but dropping what the status contradicts", () => {
     const r = computeDayStatus(day({ punchIn: t("10:30"), punchOut: t("18:30"), override: "PRESENT" }));
     expect(r.status).toBe("PRESENT");
-    expect(r.lateMinutes).toBe(60);
+    expect(r.workedMinutes).toBe(480);
+    expect(r.lateMinutes).toBe(0);
+    expect(r.flags).not.toContain("LATE");
+    const late = computeDayStatus(day({ punchIn: t("10:30"), punchOut: t("18:30"), override: "LATE" }));
+    expect(late.lateMinutes).toBe(60);
+  });
+  it("keeps the half-day leave mark on a shift without timing", () => {
+    const r = computeDayStatus(day({ timing: null, punchIn: t("14:00"), punchOut: t("18:30"), approved: approved({ leave: "FIRST" }) }));
+    expect(r.flags).toContain("HALF_DAY_LEAVE");
+  });
+  it("pays no overtime on a day overridden to absent or leave", () => {
+    const r = computeDayStatus(day({ punchIn: t("09:30"), punchOut: t("21:00"), override: "ABSENT" }));
+    expect(r.overtimeMinutes).toBe(0);
+    expect(computeDayStatus(day({ punchIn: t("09:30"), punchOut: t("21:00"), override: "PRESENT" })).overtimeMinutes).toBe(120);
   });
   it("never lets an override make a pre-joining day count", () => {
     expect(computeDayStatus(day({ joiningDate: "2026-12-01", override: "ABSENT" })).status).toBe("NOT_JOINED");

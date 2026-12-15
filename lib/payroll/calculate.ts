@@ -146,14 +146,17 @@ export function calculatePay(input: PayInput): PayResult {
   const { attendance: a, settings } = input;
   const adjustments = (input.adjustments ?? []).map((x) => ({ ...x, amount: round2(Math.max(0, x.amount)) }));
   const monthDays = monthDaysFor(settings.dayBasis, a.calendarDays);
-  const notEmployed = Math.max(0, a.calendarDays - a.employedDays);
+  // Days outside employment are calendar days; on a 26/30-day basis they are scaled to that basis, so a joiner
+  // on the 20th of a 30-day month is paid 11/30 of the month, not 7/26.
+  const outside = Math.max(0, a.calendarDays - a.employedDays);
+  const notEmployed = a.calendarDays > 0 && monthDays !== a.calendarDays ? (outside * monthDays) / a.calendarDays : outside;
   const payableDays = Math.min(monthDays, Math.max(0, monthDays - a.lopDays - notEmployed));
   const factor = monthDays > 0 ? payableDays / monthDays : 0;
   const amountOf = (c: CalcComponent) => Math.max(0, input.amounts[c.id] ?? 0);
 
   const replaced = input.statutory ? replacedCodes(input.statutory.rules) : new Set<string>();
-  const earnings = input.components.filter((c) => c.kind === "EARNING").sort(bySort);
-  const employerParts = input.components.filter((c) => c.kind === "EMPLOYER").sort(bySort);
+  const earnings = input.components.filter((c) => c.kind === "EARNING" && !replaced.has(c.code.toUpperCase())).sort(bySort);
+  const employerParts = input.components.filter((c) => c.kind === "EMPLOYER" && !replaced.has(c.code.toUpperCase())).sort(bySort);
   const deductionParts = input.components.filter((c) => c.kind === "DEDUCTION" && !replaced.has(c.code.toUpperCase())).sort(bySort);
 
   // 1. Full-month earnings. FIXED first, then percent of gross (of the FIXED total), then percent of Basic.
@@ -186,10 +189,10 @@ export function calculatePay(input: PayInput): PayResult {
 
   let gross = round2(lines.reduce((s, l) => s + l.amount, 0) + adjustments.filter((x) => x.kind === "EARNING").reduce((s, x) => s + x.amount, 0));
 
-  // Employer parts: like earnings (fixed, or percent of the full Basic / fixed gross), never in gross.
+  // Employer parts: like earnings (fixed, or percent of the full Basic / the full gross of all earnings), never in gross.
   const employerLines: PayLine[] = [];
   for (const c of employerParts) {
-    const f = round2(cap(c.calc === "FIXED" ? amountOf(c) : c.calc === "PERCENT" ? pct(c.percent) * (c.percentOf === "GROSS" ? fixedGross : fullBasic) : 0, c.maxAmount));
+    const f = round2(cap(c.calc === "FIXED" ? amountOf(c) : c.calc === "PERCENT" ? pct(c.percent) * (c.percentOf === "GROSS" ? fullGross : fullBasic) : 0, c.maxAmount));
     const amount = round2(c.prorate ? f * factor : f);
     if (f > 0 || amount > 0) employerLines.push({ componentId: c.id, code: c.code, name: c.name, kind: "EMPLOYER", full: f, amount });
   }
@@ -208,6 +211,7 @@ export function calculatePay(input: PayInput): PayResult {
     const taxable = byFlag((c) => c.taxable !== false);
     const res = applyStatutory(input.statutory.rules, input.statutory.ctx, {
       payableDays,
+      paidCalendarDays: factor * a.calendarDays,
       wages: byFlag((c) => c.inWages ?? c.isBasic),
       esiWages: byFlag((c) => c.inEsiWages !== false),
       taxable: { earned: round2(taxable.earned + ot + earningAdjustments), full: taxable.full },
@@ -252,12 +256,23 @@ export function calculatePay(input: PayInput): PayResult {
   }
   lines.push(...statDeductions, ...employerLines);
 
-  const deductions = round2(
+  let deductions = round2(
     lines.filter((l) => l.kind === "DEDUCTION").reduce((s, l) => s + l.amount, 0) + adjustments.filter((x) => x.kind === "DEDUCTION").reduce((s, x) => s + x.amount, 0),
   );
   const notes: string[] = [];
   let net = round2(gross - deductions);
-  if (settings.roundNet) net = Math.round(net);
+  if (settings.roundNet && net > 0 && net !== Math.round(net)) {
+    // A "Rounding off" line keeps gross − deductions = net on the payslip and in the register.
+    const diff = round2(Math.round(net) - net);
+    if (diff > 0) {
+      lines.push({ componentId: null, code: "ROUND", name: "Rounding off", kind: "EARNING", full: 0, amount: diff });
+      gross = round2(gross + diff);
+    } else {
+      lines.push({ componentId: null, code: "ROUND", name: "Rounding off", kind: "DEDUCTION", full: 0, amount: -diff });
+      deductions = round2(deductions - diff);
+    }
+    net = round2(gross - deductions);
+  }
   if (net < 0) {
     notes.push("Deductions are more than the pay for this month, so net pay is ₹0.");
     net = 0;

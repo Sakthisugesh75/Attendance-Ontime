@@ -9,25 +9,35 @@ import { ReminderPopup } from "@/components/layout/reminder-popup";
 import { TopBar } from "@/components/layout/top-bar";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { needsLocation } from "@/lib/access/office";
+import { can, canUseTwoStep } from "@/lib/access/permissions";
+import { pendingReviewsElsewhere } from "@/lib/daily-reports";
+import { TwoStepNudge } from "@/components/layout/two-step-nudge";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/session";
+import { requireUser, scopeEmployeeIds } from "@/lib/session";
 import { getSetting } from "@/lib/settings";
 import { formatDate, formatTime, istDate } from "@/lib/time";
 
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
   const user = await requireUser();
-  const [company, notifications, cookieStore] = await Promise.all([
+  const reviewer = can(user, "dailyreports.review");
+  const [company, notifications, cookieStore, pendingReviews, twoStep] = await Promise.all([
     getSetting("company"),
     prisma.notification.findMany({ where: { userId: user.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     cookies(),
+    // Reviewers: reports waiting for them on any day (the sidebar badge on Daily reports).
+    reviewer ? scopeEmployeeIds(user).then((reach) => pendingReviewsElsewhere({ date: null, reach, excludeEmployeeId: user.isSuperAdmin ? null : user.employeeId })) : null,
+    // Admins without two-step sign-in: the dashboard suggests turning it on.
+    canUseTwoStep(user) ? prisma.user.findUnique({ where: { id: user.id }, select: { twoStepEnabledAt: true } }) : null,
   ]);
+  const badges: Record<string, { count: number; label: string }> = pendingReviews ? { "/daily-reports": { count: pendingReviews.count, label: "waiting for review" } } : {};
+  const suggestTwoStep = !!twoStep && !twoStep.twoStepEnabledAt;
   // Only what navigation needs; pages and actions re-check permissions on the server.
   const access = { isSuperAdmin: user.isSuperAdmin, permissions: user.permissions, hasEmployee: !!user.employeeId, writesReports: user.writesReports };
   const sidebarOpen = cookieStore.get("sidebar_state")?.value !== "false";
 
   return (
     <SidebarProvider defaultOpen={sidebarOpen}>
-      <AppSidebar company={company.name} logo={company.logoPath ? `/api/files/${company.logoPath}` : null} access={access} roleName={user.roleName} />
+      <AppSidebar company={company.name} logo={company.logoPath ? `/api/files/${company.logoPath}` : null} access={access} roleName={user.roleName} badges={badges} />
       <SidebarInset className="min-w-0 bg-transparent">
         <TopBar
           access={access}
@@ -47,7 +57,8 @@ export default async function DashboardLayout({ children }: { children: React.Re
           {/* Office-only roles: background location check, and what's closed while they're away. */}
           {needsLocation(user.office) && <OfficeGate outside={user.office.mode === "outside"} roleName={user.roleName} />}
           {/* On a computer, on the dashboard: "Install Attendance on this computer" (PWA), until installed or dismissed. */}
-          <InstallAppCard />
+          <TwoStepNudge show={suggestTwoStep} />
+          <InstallAppCard afterTwoStep={suggestTwoStep} />
           {children}
         </div>
         <BottomNav access={access} />

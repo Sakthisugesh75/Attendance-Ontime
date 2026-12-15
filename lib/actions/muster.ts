@@ -7,9 +7,11 @@ import { computeFromContext, loadContext, recomputeDay, shiftFor } from "@/lib/a
 import { writeAudit } from "@/lib/audit";
 import { notifyUsers } from "@/lib/notifications";
 import { prisma } from "@/lib/prisma";
+import { getBalances, lockedOn, onFullLeave } from "@/lib/requests";
+import { recordLeaveDay } from "@/lib/actions/requests";
 import { actionUser, canReachEmployee, Forbidden, hasPermission, scopeEmployeeIds } from "@/lib/session";
 import { STATUS_META } from "@/lib/status";
-import { dbToYmd, formatDate, formatHhmm, formatTime, istAt, istDate, istMinutes, minutesToHhmm, weekdayOf, ymdToDb } from "@/lib/time";
+import { dbToYmd, formatDate, formatHhmm, formatTime, istAt, istDate, istMinutes, minutesToHhmm, monthLabel, weekdayOf, ymdToDb } from "@/lib/time";
 import { bulkMarkSchema, musterEditSchema, type BulkMarkInput, type MusterEditInput } from "@/lib/validations/muster";
 
 type Fail = { ok: false; error: string; field?: string };
@@ -140,6 +142,8 @@ export interface DayDetail {
   requests: { type: string; detail: string }[];
   audit: AuditItem[];
   editBlock: string | null;
+  /** Leave types HR can mark the day against, with what's left that year */
+  leaveTypes: { id: number; name: string; available: number; isPaid: boolean }[];
 }
 
 function changesOf(before: unknown, after: unknown): AuditItem["changes"] {
@@ -167,7 +171,7 @@ export async function getMusterDay(employeeId: number, date: string): Promise<{ 
     const ctx = await loadContext([id], d, d);
     const view = computeFromContext(ctx, id, d);
     const r = view.record;
-    const [audit, requests] = await Promise.all([
+    const [audit, requests, balances] = await Promise.all([
       r
         ? prisma.auditLog.findMany({
             where: { entity: "AttendanceRecord", entityId: String(r.id) },
@@ -180,6 +184,7 @@ export async function getMusterDay(employeeId: number, date: string): Promise<{ 
         where: { employeeId: id, status: { in: ["APPROVED", "CANCEL_REQUESTED"] }, fromDate: { lte: ymdToDb(d) }, toDate: { gte: ymdToDb(d) } },
         include: { leaveType: { select: { name: true } } },
       }),
+      hasPermission(actor, "attendance.edit") ? getBalances(id, Number(d.slice(0, 4))) : [],
     ]);
 
     const loc = (lat: Prisma.Decimal | null, lng: Prisma.Decimal | null, accuracy: number | null) =>
@@ -229,6 +234,7 @@ export async function getMusterDay(employeeId: number, date: string): Promise<{ 
           reason: a.reason,
           changes: changesOf(a.before, a.after),
         })),
+        leaveTypes: balances.map((b) => ({ id: b.leaveTypeId, name: b.name, available: b.available, isPaid: b.isPaid })),
         editBlock: hasPermission(actor, "attendance.edit")
           ? editBlock(d, dbToYmd(emp.joiningDate), emp.exitDate ? dbToYmd(emp.exitDate) : null)
           : "You can view this day but not change it.",
@@ -258,17 +264,35 @@ export async function saveMusterDay(input: MusterEditInput): Promise<{ ok: true;
     if (!emp) return fail("Employee not found.");
     const block = editBlock(v.date, dbToYmd(emp.joiningDate), emp.exitDate ? dbToYmd(emp.exitDate) : null);
     if (block) return fail(block);
+    // A locked payroll month is final: its days can't change until the month is unlocked.
+    if ((await lockedOn([v.employeeId], v.date)).size) return fail(`Payroll for ${monthLabel(v.date.slice(0, 7))} is locked, so this day can't change. Unlock the month in Payroll first.`);
+    // A status set by hand would hide an approved leave while the balance stays charged.
+    if (v.status !== "AUTO" && v.status !== "LEAVE" && (await onFullLeave([v.employeeId], v.date)).size) {
+      return fail(`${emp.fullName} is on approved leave that day. Cancel the leave under Requests first, then set the day.`, "status");
+    }
 
     const existing = await prisma.attendanceRecord.findUnique({ where: { employeeId_date: { employeeId: v.employeeId, date: ymdToDb(v.date) } } });
     const before = existing ? snapshot(existing, v.date) : null;
+    // Leave is recorded as an approved leave request (it comes out of the balance and is paid by its
+    // type), not as a bare status: the status itself goes back to automatic.
+    const onLeave = v.status === "LEAVE";
+    if (onLeave) {
+      const leave = await recordLeaveDay({ employeeId: v.employeeId, date: v.date, leaveTypeId: v.leaveTypeId!, halfDay: v.leaveHalf && v.leaveHalf !== "NONE" ? v.leaveHalf : null, reason: v.reason });
+      if (!leave.ok) return fail(leave.error, "leaveTypeId");
+    }
     const after: Snapshot = {
       punchIn: v.punchIn || null,
       punchOut: v.punchOut || null,
-      statusOverride: v.status === "AUTO" ? null : v.status,
+      statusOverride: v.status === "AUTO" || onLeave ? null : v.status,
       remarks: v.remarks || null,
       source: "MANUAL",
     };
-    if (sameEdit(before, after)) return fail("Nothing changed.");
+    if (sameEdit(before, after) || (onLeave && !existing && !after.punchIn && !after.remarks)) {
+      if (!onLeave) return fail("Nothing changed.");
+      await recomputeDay(v.employeeId, v.date);
+      revalidate();
+      return { ok: true, message: `${emp.fullName} marked on leave for ${formatDate(v.date)}, taken from the leave balance` };
+    }
 
     const data = {
       punchInAt: after.punchIn ? istAt(v.date, after.punchIn) : null,
@@ -315,7 +339,7 @@ export async function bulkMark(input: BulkMarkInput): Promise<{ ok: true; messag
     if (v.date > istDate()) return fail("Upcoming days can't be marked.", "date");
 
     const day = ymdToDb(v.date);
-    const employed = await prisma.employee.findMany({
+    let employed = await prisma.employee.findMany({
       where: {
         deletedAt: null,
         joiningDate: { lte: day },
@@ -333,6 +357,47 @@ export async function bulkMark(input: BulkMarkInput): Promise<{ ok: true; messag
       skipped.push(...others.map((e) => `${e.fullName} (not employed that day)`));
     }
     if (!employed.length) return fail("No one selected was employed on that date.", "employeeIds");
+
+    // A locked payroll month is final for the people paid in it.
+    const locked = await lockedOn(employed.map((e) => e.id), v.date);
+    if (locked.size) {
+      for (const e of employed) if (locked.has(e.id)) skipped.push(`${e.fullName} (payroll for ${monthLabel(v.date.slice(0, 7))} is locked)`);
+      employed = employed.filter((e) => !locked.has(e.id));
+    }
+    // A hand-set status would hide an approved leave while the balance stays charged.
+    if (v.action !== "LEAVE") {
+      const leave = await onFullLeave(employed.map((e) => e.id), v.date);
+      for (const e of employed) if (leave.has(e.id)) skipped.push(`${e.fullName} (on approved leave: cancel it first)`);
+      employed = employed.filter((e) => !leave.has(e.id));
+    }
+    if (!employed.length) return fail(`No one could be marked: ${skipped.join(", ")}.`, "employeeIds");
+
+    // Leave: an approved leave for each person out of the chosen type's balance (see saveMusterDay).
+    if (v.action === "LEAVE") {
+      let marked = 0;
+      for (const e of employed) {
+        const res = await recordLeaveDay({ employeeId: e.id, date: v.date, leaveTypeId: v.leaveTypeId!, halfDay: null, reason: v.reason });
+        if (!res.ok) {
+          skipped.push(`${e.fullName} (${res.error.replace(/\.$/, "")})`);
+          continue;
+        }
+        marked++;
+        // A status set by hand earlier would hide the leave: back to automatic.
+        const rec = await prisma.attendanceRecord.findUnique({ where: { employeeId_date: { employeeId: e.id, date: day } } });
+        if (rec?.statusOverride) {
+          const before = snapshot(rec, v.date);
+          await prisma.$transaction(async (tx) => {
+            await tx.attendanceRecord.update({ where: { id: rec.id }, data: { statusOverride: null } });
+            await writeAudit({ actorId: actor.id, action: "BULK_MARK", entity: "AttendanceRecord", entityId: rec.id, before, after: { ...before, statusOverride: null }, reason: v.reason }, tx);
+          });
+          await recomputeDay(e.id, v.date);
+        }
+      }
+      revalidate();
+      const parts = [`${marked} ${marked === 1 ? "person" : "people"} marked on leave on ${formatDate(v.date)}, taken from their leave balance`];
+      if (skipped.length) parts.push(`${skipped.length} skipped`);
+      return { ok: true, message: parts.join(" · "), changed: marked, skipped };
+    }
 
     const ids = employed.map((e) => e.id);
     const ctx = await loadContext(ids, v.date, v.date);

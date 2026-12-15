@@ -75,7 +75,7 @@ export async function statutoryContexts(
   const [people, earlier] = await Promise.all([
     prisma.employee.findMany({
       where: { id: { in: ids } },
-      select: { id: true, joiningDate: true, dateOfBirth: true, branch: { select: { state: true } }, payInfo: true },
+      select: { id: true, joiningDate: true, exitDate: true, dateOfBirth: true, branch: { select: { state: true } }, payInfo: true },
     }),
     // This financial year's earlier payslips (draft or locked), for the year so far.
     prisma.payslip.findMany({
@@ -89,7 +89,8 @@ export async function statutoryContexts(
   for (const p of people) {
     const join = dbToYmd(p.joiningDate);
     const start = `${esiStart}-01`;
-    if (esiStart !== month || join > start) judgeOn.set(p.id, join > start ? join : start);
+    // Also in the period's first month (April / October): a raise later that month mustn't decide it.
+    judgeOn.set(p.id, join > start ? join : start);
   }
   const byDate = new Map<string, number[]>();
   for (const [id, d] of judgeOn) byDate.set(d, [...(byDate.get(d) ?? []), id]);
@@ -132,6 +133,7 @@ export async function statutoryContexts(
       esiPeriodGross: esiGross.get(p.id) ?? null,
       ptHalfGrossBefore,
       ptHalfPaidBefore,
+      exiting: !!p.exitDate && dbToYmd(p.exitDate).slice(0, 7) === month,
       ytd,
     });
   }

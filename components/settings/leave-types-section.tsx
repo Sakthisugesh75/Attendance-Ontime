@@ -263,9 +263,10 @@ function leaveDefaults(t: LeaveTypeRow | null): LeaveTypeInput {
         isActive: t.isActive,
         sandwichWeeklyOffs: t.sandwichWeeklyOffs,
         sandwichHolidays: t.sandwichHolidays,
+        prorateJoiners: t.prorateJoiners,
         designationIds: t.designationIds,
       }
-    : { code: "", name: "", yearlyQuota: 12, isPaid: true, carryForward: false, maxCarryForward: 0, isActive: true, sandwichWeeklyOffs: false, sandwichHolidays: false, designationIds: [] };
+    : { code: "", name: "", yearlyQuota: 12, isPaid: true, carryForward: false, maxCarryForward: 0, isActive: true, sandwichWeeklyOffs: false, sandwichHolidays: false, prorateJoiners: true, designationIds: [] };
 }
 
 function LeaveTypeSheet({ open, onOpenChange, type, designations }: { open: boolean; onOpenChange: (o: boolean) => void; type: LeaveTypeRow | null; designations: LeaveTypesData["designations"] }) {
@@ -299,7 +300,7 @@ function LeaveTypeSheet({ open, onOpenChange, type, designations }: { open: bool
     }),
   );
 
-  const toggle = (name: "isPaid" | "carryForward" | "isActive" | "sandwichWeeklyOffs" | "sandwichHolidays", label: string, hint: string) => (
+  const toggle = (name: "isPaid" | "carryForward" | "isActive" | "sandwichWeeklyOffs" | "sandwichHolidays" | "prorateJoiners", label: string, hint: string) => (
     <label className="flex items-start justify-between gap-4 rounded-md border border-line p-3.5">
       <span>
         <span className="block text-body font-medium">{label}</span>
@@ -330,6 +331,7 @@ function LeaveTypeSheet({ open, onOpenChange, type, designations }: { open: bool
           {(errors.code || errors.name) && <p className="-mt-3 text-caption text-danger">{errors.code?.message ?? errors.name?.message}</p>}
           <NumberField id="lt-quota" label="Yearly quota" suffix="days" step={0.5} inputMode="decimal" error={errors.yearlyQuota?.message} {...register("yearlyQuota", { valueAsNumber: true })} />
           {toggle("isPaid", "Paid leave", "Unpaid leave (LOP) is deducted from salary")}
+          {toggle("prorateJoiners", "Part quota in the joining year", "Someone who joins mid-year gets the months left: joining in July gives half. Joined after the 15th, counting starts next month")}
           {toggle("carryForward", "Carry forward", "Days not taken this year are added to next year, up to the limit below")}
           {carry && (
             <NumberField

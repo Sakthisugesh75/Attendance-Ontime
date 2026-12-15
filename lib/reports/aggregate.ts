@@ -24,7 +24,7 @@ export interface MusterTotals {
   wfh: number;
   od: number;
   absent: number;
-  /** Absent + unpaid leave */
+  /** Loss-of-pay days, exactly as payroll deducts them (absent + unpaid leave + half-day LOP) */
   lop: number;
   workedMinutes: number;
   overtimeMinutes: number;
@@ -41,13 +41,12 @@ export function musterTotals(days: DayFacts[]): MusterTotals {
     if (d.status === "WFH") t.wfh++;
     if (d.status === "ON_DUTY") t.od++;
     if (d.status === "ABSENT") t.absent++;
-    const lv = leaveUnits(d);
-    t.leave += lv;
-    if (lv && !leavePaid(d)) t.lop += lv;
+    t.leave += leaveUnits(d);
     t.workedMinutes += d.workedMinutes;
     t.overtimeMinutes += d.overtimeMinutes;
   }
-  t.lop += t.absent;
+  // One rule for loss of pay: the muster column always matches the payslip.
+  t.lop = payrollFigures(days).lop;
   return t;
 }
 
@@ -76,7 +75,11 @@ export interface PayrollFigures {
 export function payrollFigures(days: DayFacts[]): PayrollFigures {
   const p: PayrollFigures = { days: 0, worked: 0, paidLeave: 0, unpaidLeave: 0, holidays: 0, weeklyOffs: 0, absent: 0, halfDayLop: 0, payable: 0, lop: 0, overtimeMinutes: 0 };
   const addLeave = (d: DayFacts, units: number) => {
-    if (leavePaid(d)) p.paidLeave += units;
+    // A paid half and an unpaid half on the same day split the day.
+    if (d.leave?.mixed) {
+      p.paidLeave += units / 2;
+      p.unpaidLeave += units / 2;
+    } else if (leavePaid(d)) p.paidLeave += units;
     else p.unpaidLeave += units;
   };
   for (const d of days) {

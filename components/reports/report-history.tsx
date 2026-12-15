@@ -1,9 +1,11 @@
 "use client";
 
-import { ChevronDown } from "lucide-react";
+import { CheckCheck, ChevronDown } from "lucide-react";
+import Link from "next/link";
 import { useState } from "react";
 import { BlockedChip, ReportBody, ReviewChip } from "@/components/daily-reports/report-body";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Button } from "@/components/ui/button";
 import type { HistoryRow } from "@/lib/daily-reports";
 import { formatDate, WEEKDAYS, weekdayOf } from "@/lib/time";
 import { cn, initials } from "@/lib/utils";
@@ -12,9 +14,10 @@ import { fmtHours } from "@/lib/validations/daily-reports";
 /**
  * Reports → Daily report history: one row per sent report (date, person, first task, hours,
  * review and blocked chips). Tap a row to read the whole report and the reviewer's comment, in
- * the same layout employees see in their own history.
+ * the same layout employees see in their own history. A report still waiting for review links to
+ * reviewing it (that day in Daily reports → Team) for people who may review.
  */
-export function ReportHistoryList({ rows }: { rows: HistoryRow[] }) {
+export function ReportHistoryList({ rows, canReview = false }: { rows: HistoryRow[]; canReview?: boolean }) {
   const [open, setOpen] = useState<number | null>(null);
   return (
     <ul className="divide-y divide-line" data-testid="report-history-admin">
@@ -60,12 +63,15 @@ export function ReportHistoryList({ rows }: { rows: HistoryRow[] }) {
                   {r.blocked && <BlockedChip />}
                   <ReviewChip reviewed={!!r.reviewed} />
                 </div>
-                <p className="text-caption text-ink-3 tabular-nums">
-                  Sent {r.submittedDate === r.date ? "" : `${formatDate(r.submittedDate)}, `}
-                  {r.submittedAt}
-                  {r.edited && " · edited after sending"}
-                </p>
+                {/* ReportBody shows when it was sent (and edited); no second "Sent" line here. */}
                 <ReportBody report={r} />
+                {canReview && !r.reviewed && (
+                  <Button asChild variant="mint">
+                    <Link href={`/daily-reports?view=team&date=${r.date}`}>
+                      <CheckCheck aria-hidden /> Review this report
+                    </Link>
+                  </Button>
+                )}
               </div>
             )}
           </li>

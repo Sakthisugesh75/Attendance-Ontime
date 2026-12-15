@@ -2,6 +2,7 @@
 
 import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from "@tanstack/react-table";
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, ChevronUp, FileSpreadsheet, FileText, NotebookPen, SearchX, X } from "lucide-react";
+import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useMemo, useTransition } from "react";
 import { EmptyState, PageHeader } from "@/components/layout/page-header";
@@ -68,6 +69,7 @@ export function ReportsView({
   branches = [],
   employees,
   canExport,
+  canReview = false,
 }: {
   params: ReportParams;
   today: string;
@@ -83,6 +85,8 @@ export function ReportsView({
   employees: PickerEmployee[];
   /** Shows the download buttons (the export routes check reports.export themselves). */
   canExport: boolean;
+  /** Can review daily reports: pending history rows link to reviewing them */
+  canReview?: boolean;
 }) {
   const isHistory = active === HISTORY_REPORT && !!history;
   const report = table_ ?? NO_TABLE;
@@ -160,18 +164,24 @@ export function ReportsView({
   /** Summary stat row (DESIGN.md §4.6): row count plus the first few report totals. */
   const stats = isHistory
     ? [
-        { label: "Reports", value: String(history!.total), hint: period },
-        { label: "Waiting for review", value: String(history!.waiting), hint: "Not reviewed yet" },
-        { label: "Reviewed", value: String(history!.reviewed), hint: "With the reviewer's note" },
-        { label: "People", value: String(history!.people), hint: "Sent at least one" },
+        { label: "Reports", value: String(history!.total), hint: period, link: null },
+        {
+          label: "Waiting for review",
+          value: String(history!.waiting),
+          hint: "Not reviewed yet",
+          // Reviewers: straight to the oldest waiting day in Daily reports → Team.
+          link: canReview && history!.oldestWaiting ? { href: `/daily-reports?view=team&date=${history!.oldestWaiting}`, text: `Review from ${formatDate(history!.oldestWaiting).slice(0, 6)} →` } : null,
+        },
+        { label: "Reviewed", value: String(history!.reviewed), hint: "Seen by a reviewer", link: null },
+        { label: "People", value: String(history!.people), hint: "Sent at least one", link: null },
       ]
     : [
-        { label: "Rows", value: String(report.total), hint: period },
+        { label: "Rows", value: String(report.total), hint: period, link: null },
         ...(report.totals
           ? report.columns
               .filter((c) => isNumeric(c.kind) && report.totals![c.key] !== undefined && report.totals![c.key] !== null)
               .slice(0, 3)
-              .map((c) => ({ label: c.label, value: formatValue(c.kind, report.totals![c.key] ?? null, c.key), hint: "Total for the period" }))
+              .map((c) => ({ label: c.label, value: formatValue(c.kind, report.totals![c.key] ?? null, c.key), hint: "Total for the period", link: null }))
           : []),
       ];
 
@@ -332,7 +342,15 @@ export function ReportsView({
                 <div key={st.label} className="min-w-0 rounded-xl bg-surface shadow-card p-4">
                   <dt className="truncate text-label text-ink-2">{st.label}</dt>
                   <dd className="mt-1 truncate text-[24px] leading-8 font-semibold tracking-[-0.02em] text-ink tabular-nums sm:text-display">{st.value}</dd>
-                  <dd className="mt-0.5 truncate text-caption text-ink-3 tabular-nums">{st.hint}</dd>
+                  <dd className="mt-0.5 truncate text-caption text-ink-3 tabular-nums">
+                    {st.link ? (
+                      <Link href={st.link.href} className="rounded-sm font-medium text-ink underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-brand">
+                        {st.link.text}
+                      </Link>
+                    ) : (
+                      st.hint
+                    )}
+                  </dd>
                 </div>
               ))}
             </dl>
@@ -351,7 +369,7 @@ export function ReportsView({
               )
             ) : isHistory ? (
               <div className={cn("transition-opacity duration-[180ms]", pending && "opacity-60")} aria-busy={pending}>
-                <ReportHistoryList key={`${params.from}:${params.to}:${params.page}`} rows={history!.rows} />
+                <ReportHistoryList key={`${params.from}:${params.to}:${params.page}`} rows={history!.rows} canReview={canReview} />
               </div>
             ) : (
               <div className={cn("transition-opacity duration-[180ms]", pending && "opacity-60")}>

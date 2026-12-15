@@ -1,6 +1,6 @@
 import "server-only";
 import type { Prisma, RequestStatus, RequestType } from "@prisma/client";
-import { nextStep, type ApprovalFlows, type NextStep } from "@/lib/approval-flow";
+import { approverLevel, canDecideStep, nextStep, type ApprovalFlows, type NextStep } from "@/lib/approval-flow";
 import { loadAllocation } from "@/lib/leave-allocation";
 import { computeFromContext, loadContext } from "@/lib/attendance/service";
 import { prisma } from "@/lib/prisma";
@@ -14,6 +14,7 @@ import {
   checkRegularization,
   countLeaveDays,
   countWorkingDays,
+  leaveDaysByYear,
   offKindOf,
   type SandwichRule,
   eachDate,
@@ -136,6 +137,24 @@ export function describeDates(r: { fromDate: string; toDate: string }): string {
 // ---- Calendar helpers -------------------------------------------------------
 
 /** Weekly offs and holidays for one employee in [from, to] (date -> label). */
+/**
+ * A stored leave request's days by year (see leaveDaysByYear): one part unless it crosses the new
+ * year, then each year's share, adding up to the days on the request.
+ */
+export async function leaveYearParts(r: {
+  employeeId: number;
+  fromDate: string;
+  toDate: string;
+  halfDay: "FIRST" | "SECOND" | null;
+  days: number;
+  sandwichWeeklyOffs: boolean;
+  sandwichHolidays: boolean;
+}): Promise<{ year: number; days: number }[]> {
+  if (r.fromDate.slice(0, 4) === r.toDate.slice(0, 4)) return r.days > 0 ? [{ year: Number(r.fromDate.slice(0, 4)), days: r.days }] : [];
+  const off = await offDays(r.employeeId, r.fromDate, r.toDate);
+  return leaveDaysByYear(r.fromDate, r.toDate, (d) => offKindOf(off[d]), r.halfDay, { weeklyOffs: r.sandwichWeeklyOffs, holidays: r.sandwichHolidays }, r.days);
+}
+
 export async function offDays(employeeId: number, from: string, to: string): Promise<Record<string, string>> {
   const ctx = await loadContext([employeeId], from, to);
   const out: Record<string, string> = {};
@@ -171,26 +190,32 @@ export async function leaveTypeScope(employeeId: number, db: Prisma.TransactionC
  * Balance per active leave type for a year. Without a LeaveBalance row the allotment is worked out
  * (custom quota by person / designation, plus last year's unused days carried forward; see
  * lib/leave-allocation.ts) and the row is created on the first approval. Pending = leave requests
- * still waiting for a decision that start in that year.
+ * still waiting for a decision, by their days in that year (a leave across the new year counts in both).
  */
 export async function getBalances(employeeId: number, year: number, db: Prisma.TransactionClient = prisma): Promise<BalanceRow[]> {
   const scope = await leaveTypeScope(employeeId, db);
-  const [types, alloc, pending] = await Promise.all([
+  const [types, alloc, waiting] = await Promise.all([
     db.leaveType.findMany({ where: { isActive: true, ...scope }, orderBy: { id: "asc" } }),
     loadAllocation(db, [employeeId], year),
-    db.attendanceRequest.groupBy({
-      by: ["leaveTypeId"],
-      where: { employeeId, type: "LEAVE", status: "PENDING", fromDate: { gte: ymdToDb(`${year}-01-01`), lte: ymdToDb(`${year}-12-31`) } },
-      _sum: { days: true },
+    db.attendanceRequest.findMany({
+      where: { employeeId, type: "LEAVE", status: "PENDING", fromDate: { lte: ymdToDb(`${year}-12-31`) }, toDate: { gte: ymdToDb(`${year}-01-01`) } },
+      select: { leaveTypeId: true, fromDate: true, toDate: true, halfDay: true, days: true, sandwichWeeklyOffs: true, sandwichHolidays: true },
     }),
   ]);
+  const pendingByType = new Map<number, number>();
+  for (const w of waiting) {
+    if (!w.leaveTypeId || w.days === null) continue;
+    const parts = await leaveYearParts({ ...w, employeeId, fromDate: dbToYmd(w.fromDate), toDate: dbToYmd(w.toDate), days: Number(w.days) });
+    const here = parts.find((p) => p.year === year)?.days ?? 0;
+    pendingByType.set(w.leaveTypeId, (pendingByType.get(w.leaveTypeId) ?? 0) + here);
+  }
   return types.map((t) => {
     const f = alloc.figures(employeeId, t.id);
     const figures = {
       allotted: f.allotted,
       carriedForward: f.carriedForward,
       used: f.used,
-      pending: Number(pending.find((p) => p.leaveTypeId === t.id)?._sum.days ?? 0),
+      pending: Math.round((pendingByType.get(t.id) ?? 0) * 10) / 10,
     };
     return { leaveTypeId: t.id, code: t.code, name: t.name, isPaid: t.isPaid, ...figures, available: availableBalance(figures), carryLimit: t.carryForward ? Number(t.maxCarryForward) : null, sandwich: { weeklyOffs: t.sandwichWeeklyOffs, holidays: t.sandwichHolidays } };
   });
@@ -232,7 +257,11 @@ export async function listMyRequests(employeeId: number, take = 100): Promise<Re
 }
 
 /** Requests for the approvals inbox. `ids` limits it to the employees in the approver's reach (null = everyone). */
-export async function listApprovals(params: ApprovalParams, ids: number[] | null = null) {
+/**
+ * `actor`: when given, the open count is only what this person can decide now (not their own
+ * request, not one waiting for an admin when they are a team lead).
+ */
+export async function listApprovals(params: ApprovalParams, ids: number[] | null = null, actor?: { id: number; isSuperAdmin: boolean; scope: string }) {
   const reach: Prisma.AttendanceRequestWhereInput = ids ? { employeeId: { in: ids } } : {};
   const statusWhere: Prisma.AttendanceRequestWhereInput =
     params.status === "OPEN" ? { status: { in: ["PENDING", "CANCEL_REQUESTED"] } } : params.status === "ALL" ? {} : { status: params.status as RequestStatus };
@@ -251,10 +280,17 @@ export async function listApprovals(params: ApprovalParams, ids: number[] | null
       orderBy: params.status === "OPEN" ? [{ createdAt: "asc" }] : [{ updatedAt: "desc" }],
       take: 200,
     }),
-    prisma.attendanceRequest.count({ where: { status: { in: ["PENDING", "CANCEL_REQUESTED"] }, ...reach } }),
+    prisma.attendanceRequest.findMany({
+      where: { status: { in: ["PENDING", "CANCEL_REQUESTED"] }, ...reach },
+      select: { type: true, status: true, firstApprovedAt: true, employee: { select: { userId: true } } },
+    }),
     getSetting("approvals"),
   ]);
-  return { rows: rows.map((r) => toRow(r, flows)), open };
+  const level = actor ? approverLevel(actor) : null;
+  const decidable = open.filter(
+    (r) => !actor || ((actor.isSuperAdmin || r.employee.userId !== actor.id) && canDecideStep(nextStep(flows[r.type], r.status, !!r.firstApprovedAt), level!)),
+  );
+  return { rows: rows.map((r) => toRow(r, flows)), open: decidable.length };
 }
 
 export async function latestRequests(employeeId: number, take = 3) {
@@ -333,6 +369,35 @@ export async function lockedPayrollMonth(db: Prisma.TransactionClient, employeeI
   return run?.month ?? null;
 }
 
+/** People among `employeeIds` whose payroll for the month of `date` is locked (their days there are final). */
+export async function lockedOn(employeeIds: number[], date: string): Promise<Set<number>> {
+  if (!employeeIds.length) return new Set();
+  const rows = await prisma.payslip.findMany({
+    where: { employeeId: { in: employeeIds }, run: { status: "LOCKED", month: date.slice(0, 7) } },
+    select: { employeeId: true },
+  });
+  return new Set(rows.map((r) => r.employeeId));
+}
+
+/** The first locked payroll month among these dates, for anyone (company-wide days such as holidays). */
+export async function lockedMonthAmong(dates: string[]): Promise<string | null> {
+  const months = [...new Set(dates.map((d) => d.slice(0, 7)))];
+  if (!months.length) return null;
+  const run = await prisma.payrollRun.findFirst({ where: { status: "LOCKED", month: { in: months } }, orderBy: { month: "asc" }, select: { month: true } });
+  return run?.month ?? null;
+}
+
+/** People among `employeeIds` with an approved full-day leave on `date` (half-day leaves are left out). */
+export async function onFullLeave(employeeIds: number[], date: string): Promise<Set<number>> {
+  if (!employeeIds.length) return new Set();
+  const day = ymdToDb(date);
+  const rows = await prisma.attendanceRequest.findMany({
+    where: { employeeId: { in: employeeIds }, type: "LEAVE", status: { in: ["APPROVED", "CANCEL_REQUESTED"] }, halfDay: null, fromDate: { lte: day }, toDate: { gte: day } },
+    select: { employeeId: true },
+  });
+  return new Set(rows.map((r) => r.employeeId));
+}
+
 async function checkNewRequest(employeeId: number, v: NormalizedRequest): Promise<Validation> {
   const fail = (error: string, field?: string): Validation => ({ ok: false, error, field });
   const employee = await prisma.employee.findFirst({ where: { id: employeeId, deletedAt: null }, select: { joiningDate: true, exitDate: true } });
@@ -376,9 +441,13 @@ async function checkNewRequest(employeeId: number, v: NormalizedRequest): Promis
       const sandwich: SandwichRule = { weeklyOffs: type.sandwichWeeklyOffs, holidays: type.sandwichHolidays };
       const days = countLeaveDays(v.fromDate, v.toDate, (d) => offKindOf(off[d]), v.halfDay, sandwich);
       if (days <= 0) return fail("Those dates are all weekly offs or holidays. Nothing to apply for.", "fromDate");
-      const balance = (await getBalances(employeeId, Number(v.fromDate.slice(0, 4)))).find((b) => b.leaveTypeId === type.id);
-      const error = checkLeaveBalance(days, balance?.available ?? 0, type.isPaid);
-      if (error) return fail(error, "leaveTypeId");
+      // Leave across the new year comes out of each year's balance.
+      const parts = leaveDaysByYear(v.fromDate, v.toDate, (d) => offKindOf(off[d]), v.halfDay, sandwich, days);
+      for (const part of parts) {
+        const balance = (await getBalances(employeeId, part.year)).find((b) => b.leaveTypeId === type.id);
+        const error = checkLeaveBalance(part.days, balance?.available ?? 0, type.isPaid);
+        if (error) return fail(parts.length > 1 ? `${part.year}: ${error}` : error, "leaveTypeId");
+      }
       return { ok: true, days, sandwich };
     }
     case "WFH": {

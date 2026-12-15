@@ -3,7 +3,7 @@ import type { PayComponent, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getSetting } from "@/lib/settings";
 import { dbToYmd, istDate, monthDates, ymdToDb } from "@/lib/time";
-import type { CalcComponent, Slab } from "./calculate";
+import { calculatePay, type CalcComponent, type Slab } from "./calculate";
 // statutory-context imports structuresOn from here; both only call each other inside functions.
 import { personFrom } from "./statutory-context";
 import { toPayslipView } from "./types";
@@ -92,13 +92,22 @@ export async function salaryList(reach: number[] | null) {
       },
       orderBy: [{ fullName: "asc" }, { code: "asc" }],
     }),
-    prisma.payComponent.findMany({ where: { isActive: true, kind: "EARNING", calc: "FIXED" }, select: { id: true } }),
+    activeCalcComponents(),
   ]);
-  const fixedEarnings = new Set(components.map((c) => c.id));
+  const settings = await payrollSettings();
+  // The full-month gross as a payslip works it out (percent parts and caps included), not just the typed amounts.
   return employees.map((e) => {
     const current = e.salaries.find((s) => dbToYmd(s.effectiveFrom) <= today) ?? null;
     const upcoming = e.salaries.find((s) => dbToYmd(s.effectiveFrom) > today) ?? null;
-    const fixedGross = (s: (typeof e.salaries)[number] | null) => (s ? s.lines.filter((l) => fixedEarnings.has(l.componentId)).reduce((t, l) => t + Number(l.amount), 0) : null);
+    const fixedGross = (s: (typeof e.salaries)[number] | null) =>
+      s
+        ? calculatePay({
+            components: components.filter((c) => c.kind === "EARNING"),
+            amounts: Object.fromEntries(s.lines.map((l) => [l.componentId, Number(l.amount)])),
+            attendance: { calendarDays: 30, employedDays: 30, lopDays: 0, overtimeHours: 0 },
+            settings: { ...settings, overtimeMultiplier: 0 },
+          }).fullGross
+        : null;
     return {
       id: e.id,
       code: e.code,
@@ -171,6 +180,22 @@ export async function structuresOn(ids: number[], ymd: string) {
   });
   const map = new Map<number, (typeof rows)[number]>();
   for (const r of rows) if (!map.has(r.employeeId)) map.set(r.employeeId, r);
+  return map;
+}
+
+/** Every salary of these people that applies by `ymd`, oldest first (for months with a change). */
+export async function salaryHistoryTo(ids: number[], ymd: string) {
+  const rows = await prisma.salaryStructure.findMany({
+    where: { employeeId: { in: ids }, effectiveFrom: { lte: ymdToDb(ymd) } },
+    orderBy: { effectiveFrom: "asc" },
+    select: { employeeId: true, effectiveFrom: true, lines: { select: { componentId: true, amount: true } } },
+  });
+  const map = new Map<number, { from: string; amounts: Record<number, number> }[]>();
+  for (const r of rows) {
+    const list = map.get(r.employeeId) ?? [];
+    list.push({ from: dbToYmd(r.effectiveFrom), amounts: Object.fromEntries(r.lines.map((l) => [l.componentId, Number(l.amount)])) });
+    map.set(r.employeeId, list);
+  }
   return map;
 }
 

@@ -20,6 +20,8 @@ const fail = (error: string, field?: string) => ({ ok: false as const, error, fi
 function revalidate() {
   revalidatePath("/daily-reports");
   revalidatePath("/dashboard");
+  // The sidebar's "waiting for review" count lives in the shared layout.
+  revalidatePath("/", "layout");
 }
 
 // ---- Employee: send / edit --------------------------------------------------

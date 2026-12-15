@@ -6,6 +6,7 @@ import { useLiveConnected } from "./live";
 import type {
   Approvals,
   CalendarDay,
+  MonthTotals,
   Me,
   MyReports,
   MyRequests,
@@ -65,7 +66,9 @@ export const useMonth = (month: string, enabled = true) =>
   useQuery({
     queryKey: ["attendance", month],
     queryFn: () =>
-      api<{ month: string; days: CalendarDay[] }>(`/attendance?month=${month}`),
+      api<{ month: string; days: CalendarDay[]; totals?: MonthTotals }>(
+        `/attendance?month=${month}`,
+      ),
     enabled,
   });
 

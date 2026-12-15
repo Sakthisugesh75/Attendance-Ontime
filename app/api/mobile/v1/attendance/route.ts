@@ -11,6 +11,6 @@ export async function GET(req: NextRequest) {
     const current = istDate().slice(0, 7);
     const raw = req.nextUrl.searchParams.get("month") ?? current;
     if (!monthParam.safeParse(raw).success || raw > current) return fail("invalid", "Pick a month up to this one.");
-    return ok({ month: raw, days: await employeeMonth(user.employeeId, raw) });
+    return ok({ month: raw, ...(await employeeMonth(user.employeeId, raw)) });
   }, { req });
 }

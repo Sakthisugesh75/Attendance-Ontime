@@ -4,6 +4,7 @@ import Link from "next/link";
 import { InstallAppButton } from "@/components/layout/install-app";
 import { Button } from "@/components/ui/button";
 import { logout } from "@/lib/actions/auth";
+import { auth } from "@/lib/auth";
 import { fileSize } from "@/lib/file-size";
 import { androidApp } from "@/lib/mobile-app";
 import { PHONE_BLOCKED_MESSAGE } from "@/lib/phone-browser";
@@ -21,6 +22,8 @@ export default async function GetAppPage({ searchParams }: { searchParams: Promi
   // Sent here by the proxy (proxy.ts): this person's role must use the app on a phone.
   const blocked = (await searchParams).blocked === "phone";
   const app = await androidApp();
+  // Signed in (e.g. opened from the dashboard or the account menu): back goes to the app, not the sign-in page.
+  const signedIn = !!(await auth())?.user;
   const ua = (await headers()).get("user-agent") ?? "";
   const iPhone = /iPhone|iPad|iPod/i.test(ua);
 
@@ -102,9 +105,9 @@ export default async function GetAppPage({ searchParams }: { searchParams: Promi
 
       {!blocked && (
         <Button asChild variant="ghost" className="w-full">
-          <Link href="/login">
+          <Link href={signedIn ? "/dashboard" : "/login"}>
             <ArrowLeft aria-hidden />
-            Back to sign in
+            {signedIn ? "Back to the dashboard" : "Back to sign in"}
           </Link>
         </Button>
       )}

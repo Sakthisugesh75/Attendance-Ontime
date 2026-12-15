@@ -52,13 +52,18 @@ export interface StatContext {
   /** Professional tax: gross and PT of this half-year's earlier months */
   ptHalfGrossBefore: number;
   ptHalfPaidBefore: number;
+  /** Leaves this month: a half-yearly professional tax is collected now, not in Sept / March */
+  exiting?: boolean;
   /** The financial year so far, before this month */
   ytd: { taxableGross: number; tds: number; pf: number; pt: number; hra: number; basic: number; months: number };
 }
 
 /** The month's pay as calculate.ts worked it out, before the government rules. */
 export interface StatPay {
+  /** Days paid on the pay basis (26 / 30 / calendar); only tested for > 0 */
   payableDays: number;
+  /** Calendar days paid (for ESI's daily-wage test); defaults to payableDays */
+  paidCalendarDays?: number;
   /** Earned and full-month amounts of the parts marked as wages / ESI wages / taxable */
   wages: { earned: number; full: number };
   esiWages: { earned: number; full: number };
@@ -198,7 +203,16 @@ function taxSheet(rules: StatutoryRules["tds"], ctx: StatContext, pay: StatPay, 
 }
 
 /** Professional tax for the month under a state's schedule. */
-export function professionalTax(s: NonNullable<StatutoryRules["pt"]["states"][string]>, month: string, gross: number, fullGross: number, halfGrossBefore: number, halfPaidBefore: number) {
+export function professionalTax(
+  s: NonNullable<StatutoryRules["pt"]["states"][string]>,
+  month: string,
+  gross: number,
+  fullGross: number,
+  halfGrossBefore: number,
+  halfPaidBefore: number,
+  /** Someone leaving this month: the half-year's tax is collected now (they won't be here in Sept / March) */
+  exiting = false,
+) {
   const m = Number(month.slice(5, 7));
   const top = [...s.slabs].sort((a, b) => (b.upTo ?? Infinity) - (a.upTo ?? Infinity))[0]?.amount ?? 0;
   if (s.basis === "MONTHLY") {
@@ -211,7 +225,9 @@ export function professionalTax(s: NonNullable<StatutoryRules["pt"]["states"][st
   if (s.collect === "SPREAD") {
     return { amount: rupee((slab(s.slabs, gross * 6)?.amount ?? 0) / 6), full: rupee((slab(s.slabs, fullGross * 6)?.amount ?? 0) / 6) };
   }
-  if (!s.months.includes(m)) return { amount: 0, full: 0 };
+  // Outside the collection months nothing is deducted, but `full` stays the half-year's tax so the income-tax
+  // projection still counts it.
+  if (!s.months.includes(m) && !exiting) return { amount: 0, full: slab(s.slabs, fullGross * 6)?.amount ?? 0 };
   const due = slab(s.slabs, halfGrossBefore + gross)?.amount ?? 0;
   return { amount: Math.max(0, due - halfPaidBefore), full: slab(s.slabs, fullGross * 6)?.amount ?? 0 };
 }
@@ -285,7 +301,8 @@ export function applyStatutory(rules: StatutoryRules, ctx: StatContext, pay: Sta
     const judgedOn = rules.esi.contributionPeriods && ctx.esiPeriodGross !== null ? ctx.esiPeriodGross : pay.esiWages.full;
     esiCovered = judgedOn <= rules.esi.wageLimit;
     if (esiCovered) {
-      const lowWage = esiWage / pay.payableDays <= rules.esi.lowWageDaily;
+      // The daily wage is per calendar day paid, not per day on a 26 / 30-day pay basis.
+      const lowWage = esiWage / (pay.paidCalendarDays || pay.payableDays) <= rules.esi.lowWageDaily;
       add("ESI", "ESI", "DEDUCTION", up(pct(rules.esi.employeeRate) * pay.esiWages.full), lowWage ? 0 : up(pct(rules.esi.employeeRate) * esiWage));
       add("ESI_ER", "Employer ESI", "EMPLOYER", 0, up(pct(rules.esi.employerRate) * esiWage));
     }
@@ -296,7 +313,7 @@ export function applyStatutory(rules: StatutoryRules, ctx: StatContext, pay: Sta
   let fullPt = 0;
   const ptSchedule = rules.pt.states[state];
   if (rules.pt.enabled && p.ptEnabled && ptSchedule?.enabled) {
-    const r = professionalTax(ptSchedule, ctx.month, gross, pay.fullGross, ctx.ptHalfGrossBefore, ctx.ptHalfPaidBefore);
+    const r = professionalTax(ptSchedule, ctx.month, gross, pay.fullGross, ctx.ptHalfGrossBefore, ctx.ptHalfPaidBefore, ctx.exiting ?? false);
     pt = r.amount;
     fullPt = ptSchedule.basis === "HALF_YEARLY" && ptSchedule.collect === "LUMP" ? r.full / 6 : r.full;
     add("PT", "Professional tax", "DEDUCTION", r.full, r.amount);
@@ -352,13 +369,18 @@ function emptySheet(regime: "NEW" | "OLD", monthsLeft: number): TaxSheet {
   };
 }
 
-/** Codes of salary parts the active rules replace (a part with one of these codes is skipped). */
+/**
+ * Codes of salary parts the active rules replace (a part with one of these codes is skipped), so a
+ * deduction, a company-paid share or a monthly bonus the rules work out is never counted twice.
+ */
 export function replacedCodes(rules: StatutoryRules): Set<string> {
   const s = new Set<string>();
-  if (rules.pf.enabled) ["PF", "VPF", "EPF"].forEach((c) => s.add(c));
-  if (rules.esi.enabled) s.add("ESI");
+  if (rules.pf.enabled) ["PF", "VPF", "EPF", "PF_ER", "EPF_ER", "EPS", "EDLI", "PF_ADMIN"].forEach((c) => s.add(c));
+  if (rules.esi.enabled) ["ESI", "ESI_ER"].forEach((c) => s.add(c));
   if (rules.pt.enabled) s.add("PT");
-  if (rules.lwf.enabled) s.add("LWF");
+  if (rules.lwf.enabled) ["LWF", "LWF_ER"].forEach((c) => s.add(c));
+  if (rules.gratuity.enabled) s.add("GRATUITY");
+  if (rules.bonus.enabled) s.add(rules.bonus.mode === "MONTHLY" ? "BONUS" : "BONUS_PROV");
   if (rules.tds.enabled) ["TDS", "IT", "INCOMETAX"].forEach((c) => s.add(c));
   return s;
 }

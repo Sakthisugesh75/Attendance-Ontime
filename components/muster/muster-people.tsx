@@ -3,6 +3,7 @@
 import type { AttendanceStatus } from "@prisma/client";
 import { EmployeeAvatar } from "@/components/employees/employee-avatar";
 import { Illustration, type ArtName } from "@/components/ui/illustration";
+import { attendanceRate } from "@/lib/attendance/rate";
 import type { MusterCell, MusterData, MusterRow } from "@/lib/reports/muster";
 import { STATUS_META } from "@/lib/status";
 import { formatDate, monthLabel } from "@/lib/time";
@@ -18,22 +19,22 @@ const kindOf = (c: MusterCell, today: boolean): Kind | null => {
   return c.s === "ABSENT" || c.s === "HALF_DAY" || c.s === "LATE" ? c.s : null;
 };
 
-/** Days that count towards attendance: past or today, employed, and not an off day. */
-const counts = (c: MusterCell, future: boolean) => !future && c.s !== null && c.s !== "NOT_JOINED" && c.s !== "EXITED" && c.s !== "HOLIDAY" && c.s !== "WEEKLY_OFF" && !c.off;
+/** The same attendance % as every other screen (lib/attendance/rate.ts): never above 100%. */
+const rateOf = (row: MusterRow, data: MusterData) => attendanceRate(row.cells.map((c, i) => ({ status: c.s, offDay: c.off, future: data.dates[i]!.future })));
 
 function summarise(row: MusterRow, data: MusterData) {
-  let working = 0;
   const problems: Record<Kind, string[]> = { MISSING_PUNCH_OUT: [], ABSENT: [], HALF_DAY: [], LATE: [] };
   row.cells.forEach((c, i) => {
     const d = data.dates[i]!;
-    if (counts(c, d.future)) working++;
     const k = kindOf(c, d.today);
     if (k) problems[k].push(d.date);
   });
-  const attended = row.totals.present + row.totals.half / 2;
-  const rate = working ? Math.round((attended / working) * 100) : null;
-  return { working, problems, rate, missing: problems.MISSING_PUNCH_OUT.length };
+  const { rate, working, offDayWorked } = rateOf(row, data);
+  return { working, offDayWorked, problems, rate, missing: problems.MISSING_PUNCH_OUT.length };
 }
+
+/** "9.5" for half days, "9" otherwise. */
+const days = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
 
 /**
  * The muster roll as people, not a spreadsheet: month tiles on top, then one row per person
@@ -67,7 +68,7 @@ export function MusterPeople({
               <MonthStrip data={data} row={p.row} missing={p.missing} onOpen={onOpen} />
               <Problems name={p.row.name} problems={p.problems} onOpen={(date) => onOpen(p.row.id, date)} />
             </div>
-            <Totals row={p.row} rate={p.rate} working={p.working} />
+            <Totals row={p.row} rate={p.rate} working={p.working} offDayWorked={p.offDayWorked} />
           </li>
         ))}
       </ul>
@@ -81,14 +82,17 @@ const problemCount = (p: Record<Kind, string[]>) => KINDS.reduce((n, k) => n + p
 function MonthTiles({ data }: { data: MusterData }) {
   let working = 0;
   let attended = 0;
+  let offDayWorked = 0;
   let absent = 0;
   let late = 0;
   let missing = 0;
   let leave = 0;
   for (const r of data.rows) {
     const s = summarise(r, data);
-    working += s.working;
-    attended += r.totals.present + r.totals.half / 2;
+    const a = rateOf(r, data);
+    working += a.working;
+    attended += a.attended;
+    offDayWorked += a.offDayWorked;
     absent += r.totals.absent;
     late += r.totals.late;
     leave += r.totals.leave;
@@ -96,7 +100,12 @@ function MonthTiles({ data }: { data: MusterData }) {
   }
   const rate = working ? Math.round((attended / working) * 100) : null;
   const tiles: { label: string; value: string; hint: string; art: ArtName }[] = [
-    { label: "Attendance", value: rate === null ? "–" : `${rate}%`, hint: `${Math.round(attended)} of ${working} working days`, art: "check" },
+    {
+      label: "Attendance",
+      value: rate === null ? "–" : `${rate}%`,
+      hint: `${days(attended)} of ${working} working days${offDayWorked ? ` · +${offDayWorked} on off days` : ""}`,
+      art: "check",
+    },
     { label: "Late marks", value: String(late), hint: late === 1 ? "day someone came late" : "days someone came late", art: "snail" },
     { label: "Missing punch-outs", value: String(missing), hint: missing ? "fix these before payroll" : "nothing to fix", art: "clipboard" },
     { label: "Absent days", value: String(absent), hint: `${leave} ${leave === 1 ? "day" : "days"} on leave`, art: "zzz" },
@@ -222,7 +231,7 @@ function Problems({ name, problems, onOpen }: { name: string; problems: Record<K
 
 const hours = (m: number) => (Math.round((m / 60) * 10) / 10).toString();
 
-function Totals({ row, rate, working }: { row: MusterRow; rate: number | null; working: number }) {
+function Totals({ row, rate, working, offDayWorked }: { row: MusterRow; rate: number | null; working: number; offDayWorked: number }) {
   const t = row.totals;
   const items = [
     { label: "Present", value: t.present, fg: "text-st-present-fg" },
@@ -235,6 +244,8 @@ function Totals({ row, rate, working }: { row: MusterRow; rate: number | null; w
       <p className="hidden w-20 text-right lg:block">
         <span className="block text-[28px] leading-9 font-light tracking-[-0.04em] text-ink tabular-nums">{rate === null ? "–" : `${rate}%`}</span>
         <span className="block text-caption text-ink-3 tabular-nums">of {working} days</span>
+        {/* Work on a holiday / weekly off: extra, shown here instead of pushing the % past 100. */}
+        {offDayWorked > 0 && <span className="block text-caption text-ink-3 tabular-nums">+{offDayWorked} on off days</span>}
       </p>
       <dl className="grid flex-1 grid-cols-5 gap-x-3 gap-y-0.5 lg:flex-none">
         {items.map((i) => (

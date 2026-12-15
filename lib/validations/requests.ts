@@ -69,7 +69,6 @@ export const requestSchema = z
     if (v.type === "LEAVE") {
       if (!v.leaveTypeId) issue("leaveTypeId", "Pick a leave type");
       if (v.halfDay !== "NONE" && v.toDate && v.toDate !== v.fromDate) issue("halfDay", "A half day is for a single date");
-      if (v.toDate && v.fromDate.slice(0, 4) !== v.toDate.slice(0, 4)) issue("toDate", "Leave can't run into the next year. Split it into two requests.");
     }
     if (v.type === "PERMISSION") {
       if (!v.startTime) issue("startTime", "Enter the start time");
@@ -201,6 +200,39 @@ export function sandwichedDays(from: string, to: string, offKind: (ymd: string) 
 /** Leave days a request takes: working days (a half day = 0.5) plus days off counted by the sandwich rule. */
 export function countLeaveDays(from: string, to: string, offKind: (ymd: string) => OffKind, halfDay: "FIRST" | "SECOND" | null, rule: SandwichRule): number {
   return countWorkingDays(from, to, (d) => offKind(d) !== null, halfDay) + sandwichedDays(from, to, offKind, rule).length;
+}
+
+/**
+ * A leave's days by calendar year, so leave across the new year is charged to each year's balance
+ * (30 Dec – 2 Jan = 2 days this year + 2 next year). The sandwich rule looks at the whole leave, so
+ * a holiday on 1 Jan between leave days is counted, in the year it falls in.
+ * When `total` is given (the days stored on the request) the parts are made to add up to it: any
+ * difference (a holiday added since) is settled in the last year.
+ */
+export function leaveDaysByYear(
+  from: string,
+  to: string,
+  offKind: (ymd: string) => OffKind,
+  halfDay: "FIRST" | "SECOND" | null,
+  rule: SandwichRule,
+  total?: number,
+): { year: number; days: number }[] {
+  const fromYear = Number(from.slice(0, 4));
+  const toYear = Number(to.slice(0, 4));
+  if (!from || !to || to < from) return [];
+  if (fromYear === toYear) return [{ year: fromYear, days: total ?? countLeaveDays(from, to, offKind, halfDay, rule) }];
+  const counted = new Set(sandwichedDays(from, to, offKind, rule));
+  const byYear = new Map<number, number>();
+  for (let y = fromYear; y <= toYear; y++) byYear.set(y, 0);
+  for (const d of eachDate(from, to)) {
+    if (offKind(d) === null || counted.has(d)) byYear.set(Number(d.slice(0, 4)), byYear.get(Number(d.slice(0, 4)))! + 1);
+  }
+  const parts = [...byYear].map(([year, days]) => ({ year, days }));
+  if (total !== undefined) {
+    const before = parts.slice(0, -1).reduce((s, p) => s + p.days, 0);
+    parts.at(-1)!.days = round1(Math.max(0, total - before));
+  }
+  return parts.filter((p) => p.days > 0);
 }
 
 /** The label offDays() gives a date -> its kind ("Weekly off" or a holiday's name). */

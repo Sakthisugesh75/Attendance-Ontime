@@ -34,7 +34,22 @@ type Recent = {
 const when = (iso: string) => `${formatDate(istDate(new Date(iso)))}, ${formatTime(iso)}`;
 const sum = (xs: number[]) => Math.round(xs.reduce((s, x) => s + x, 0) * 100) / 100;
 
-export function RunPanel({ month, current, run, missing, recent }: { month: string; current: string; run: RunView | null; missing: Missing; recent: Recent }) {
+export function RunPanel({
+  month,
+  current,
+  run,
+  missing,
+  recent,
+  lockFrom,
+}: {
+  month: string;
+  current: string;
+  run: RunView | null;
+  missing: Missing;
+  recent: Recent;
+  /** The date locking opens, while it hasn't yet (Payroll → Setup) */
+  lockFrom: string | null;
+}) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [openId, setOpenId] = useState<number | null>(null);
@@ -44,6 +59,8 @@ export function RunPanel({ month, current, run, missing, recent }: { month: stri
   const draft = run?.status === "DRAFT";
   const canCalculate = !run || (draft && run.source === "CALCULATED");
   const showOt = slips.some((p) => p.overtimeHours > 0);
+  // Hours are counted even when overtime isn't paid (Setup → Overtime pay 0): say so, or the column reads as pay.
+  const otUnpaid = showOt && !slips.some((p) => p.lines.some((l) => l.code === "OT" && l.amount > 0));
   const showCtc = slips.some((p) => p.employer > 0);
 
   const act = (fn: () => ReturnType<typeof calculatePayroll>) =>
@@ -67,7 +84,7 @@ export function RunPanel({ month, current, run, missing, recent }: { month: stri
             </Button>
           )}
           {draft && slips.length > 0 && (
-            <Button disabled={pending} onClick={() => setConfirm("lock")}>
+            <Button disabled={pending || !!lockFrom} aria-describedby={lockFrom ? "lock-wait" : undefined} onClick={() => setConfirm("lock")}>
               <Lock /> Lock month
             </Button>
           )}
@@ -98,6 +115,11 @@ export function RunPanel({ month, current, run, missing, recent }: { month: stri
           {run.note ? ` · ${run.note}` : ""}
         </p>
       )}
+      {draft && slips.length > 0 && lockFrom && (
+        <p id="lock-wait" className="text-caption text-ink-3 tabular-nums">
+          Can be locked from {formatDate(lockFrom)}, once the month&apos;s attendance is complete. Change this in Setup.
+        </p>
+      )}
 
       {slips.length > 0 && <RunTotals slips={slips} />}
 
@@ -117,6 +139,14 @@ export function RunPanel({ month, current, run, missing, recent }: { month: stri
             ))}
             {missing.length > 12 && ` and ${missing.length - 12} more`}
           </p>
+        </Note>
+      )}
+      {otUnpaid && (
+        <Note>
+          Overtime isn&apos;t paid: overtime pay is set to 0 in Setup, so the hours below are for reference only and aren&apos;t in gross pay.{" "}
+          <Link href="/payroll?view=setup" className="font-medium text-ink underline underline-offset-2">
+            Change it in Setup
+          </Link>
         </Note>
       )}
       {run && run.outside > 0 && <Note>{run.outside} more payslips this month belong to people outside the part of the team you look after. They aren&apos;t shown.</Note>}
@@ -144,7 +174,7 @@ export function RunPanel({ month, current, run, missing, recent }: { month: stri
                   <TableHead className={T.th}>Employee</TableHead>
                   <TableHead className={cn(T.th, "text-right")}>Payable days</TableHead>
                   <TableHead className={cn(T.th, "text-right")}>Loss of pay</TableHead>
-                  {showOt && <TableHead className={cn(T.th, "text-right")}>Overtime (h)</TableHead>}
+                  {showOt && <TableHead className={cn(T.th, "text-right")}>{otUnpaid ? "Overtime (h, not paid)" : "Overtime (h)"}</TableHead>}
                   <TableHead className={cn(T.th, "text-right")}>Gross</TableHead>
                   <TableHead className={cn(T.th, "text-right")}>Deductions</TableHead>
                   <TableHead className={cn(T.th, "text-right")}>Net pay</TableHead>

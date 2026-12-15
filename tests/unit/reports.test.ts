@@ -62,8 +62,9 @@ describe("muster totals", () => {
     expect(t).toMatchObject({ present: 4, late: 1, half: 2, wfh: 1, od: 1, absent: 1 });
     // CL 1 + LOP 1 + half CL 0.5 + half LOP 0.5
     expect(t.leave).toBe(3);
-    // Absent 1 + unpaid 1 + unpaid half 0.5
-    expect(t.lop).toBe(2.5);
+    // Same as payroll: absent 1 + unpaid 1 + unpaid half 0.5 + the unworked halves of 05 and 10 (0.5 + 0.5)
+    expect(t.lop).toBe(payrollFigures(october).lop);
+    expect(t.lop).toBe(3.5);
     expect(t.overtimeMinutes).toBe(60);
     expect(t.workedMinutes).toBe(540 + 510 + 300 + 300 + 540 + 630);
   });
@@ -100,6 +101,13 @@ describe("payroll", () => {
 
   it("treats leave without a known type (HR override) as paid", () => {
     expect(payrollFigures([day("2026-10-06", "LEAVE", { overridden: true })]).paidLeave).toBe(1);
+  });
+
+  it("splits a day made of a paid half and an unpaid half", () => {
+    const q = payrollFigures([day("2026-10-06", "LEAVE", { leave: { ...casual, paid: false, mixed: true } })]);
+    expect(q.paidLeave).toBe(0.5);
+    expect(q.unpaidLeave).toBe(0.5);
+    expect(q.payable + q.lop).toBe(1);
   });
 });
 
@@ -151,8 +159,10 @@ describe("reports", () => {
 
   it("monthly summary has attendance % over expected days", () => {
     const r = buildReport("monthly-summary", list).rows[0]!;
-    // Expected (not off, not outside employment): 02,03,05,06,07,08,09,10,12,13,14,15 = 12; attended: 02,03,05,09,12,13,14,15 = 8
-    expect(r.attendance).toBe(67);
+    // Working days (not off, not outside employment, not upcoming): 02,03,05,06,07,08,09,10,12,13,14,15 = 12.
+    // Attended (shared rule in lib/attendance/rate.ts): full days 02,03,12 (WFH),13 (OD),14,15 (missing out) = 6,
+    // half days 05,09 = ½ each → 7 of 12 = 58%.
+    expect(r.attendance).toBe(58);
     expect(r.avgIn).toBe(Math.round((570 + 600 + 570 + 570 + 560 + 570 + 575) / 7));
   });
 

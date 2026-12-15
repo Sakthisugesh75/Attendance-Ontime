@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useState, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { useTwoStepNudgeShown } from "./two-step-nudge";
 
 /**
  * Installing the website as an app (PWA): on Windows it then opens from the Start menu or taskbar
@@ -117,11 +118,13 @@ export function InstallAppItem() {
  * menu). Only when the browser can install it, it isn't installed yet, and it wasn't dismissed in
  * the last 30 days.
  */
-export function InstallAppCard() {
+export function InstallAppCard({ afterTwoStep = false }: { afterTwoStep?: boolean }) {
   const pathname = usePathname();
   const { mode, computer, cardHidden } = useInstall();
   const [busy, setBusy] = useState(false);
-  if (pathname !== "/dashboard" || mode !== "prompt" || !computer || cardHidden) return null;
+  // One suggestion at a time: the two-step card (security) goes first.
+  const twoStepShowing = useTwoStepNudgeShown(afterTwoStep);
+  if (pathname !== "/dashboard" || mode !== "prompt" || !computer || cardHidden || twoStepShowing) return null;
 
   const hide = () => {
     try {

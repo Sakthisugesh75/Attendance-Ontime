@@ -134,6 +134,7 @@ export async function leaveTypesData() {
       isActive: t.isActive,
       sandwichWeeklyOffs: t.sandwichWeeklyOffs,
       sandwichHolidays: t.sandwichHolidays,
+      prorateJoiners: t.prorateJoiners,
       requests: t._count.requests,
       /** Designations allowed to use it; empty = everyone */
       designationIds: t.designations.map((d) => d.designationId),

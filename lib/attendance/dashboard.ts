@@ -2,6 +2,7 @@ import "server-only";
 import type { AttendanceStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { formatTime, istDate, istMinutes, monthDates, ymdToDb } from "@/lib/time";
+import { attendanceRate, monthTotals, type MonthDay, type MonthTotals } from "./rate";
 import { computeFromContext, loadContext, monthView, type DayView } from "./service";
 
 /** Serializable day for client components. */
@@ -67,23 +68,27 @@ export async function employeeDashboard(employeeId: number, now = new Date()) {
     orderBy: { effectiveFrom: "desc" },
     include: { shift: true },
   });
-  const grace = shift?.shift.graceMinutes ?? 15;
+  // No assignment: the default shift applies (as in the day's status), so take its grace too.
+  const fallback = shift ? null : await prisma.shift.findFirst({ orderBy: [{ isDefault: "desc" }, { id: "asc" }], select: { graceMinutes: true } });
+  const grace = shift?.shift.graceMinutes ?? fallback?.graceMinutes ?? 15;
   const timing = todayView.timing;
   const punchIn = todayView.record?.punchInAt ?? null;
   // Expected out: shift end, or later if a late start still needs the full day's hours.
   const expectedOut = timing ? Math.max(timing.end, punchIn ? istMinutes(punchIn, today) + timing.fullDayMinutes : timing.end) : null;
 
   const past = days.filter((d) => d.date < today);
-  const withIn = past.filter((d) => d.record?.punchInAt && d.status && !["HOLIDAY", "WEEKLY_OFF"].includes(d.status));
+  // Average arrival over working days only: a punch on a Sunday / holiday worked is extra, not a usual day.
+  const withIn = past.filter((d) => d.record?.punchInAt && d.status && !["HOLIDAY", "WEEKLY_OFF"].includes(d.status) && !d.holiday && !d.weeklyOff);
   const complete = past.filter((d) => d.record?.punchInAt && d.record?.punchOutAt);
-  const working = past.filter((d) => d.status && !["HOLIDAY", "WEEKLY_OFF", "NOT_JOINED", "EXITED"].includes(d.status));
+  // Same definition as every other screen (lib/attendance/rate.ts): half days ½, WFH / on duty count.
+  const att = attendanceRate(past.map((d) => ({ status: d.status, offDay: !!d.holiday || d.weeklyOff })));
 
   const stats: PersonalStats = {
     avgInMinutes: withIn.length ? Math.round(withIn.reduce((s, d) => s + istMinutes(d.record!.punchInAt!, d.date), 0) / withIn.length) : null,
     avgWorkedMinutes: complete.length ? Math.round(complete.reduce((s, d) => s + d.workedMinutes, 0) / complete.length) : null,
     lateCount: days.filter((d) => d.date <= today && d.lateMinutes > 0).length,
-    presentDays: past.filter((d) => d.status && ["PRESENT", "LATE", "HALF_DAY", "WFH", "ON_DUTY", "PERMISSION"].includes(d.status)).length,
-    workingDaysSoFar: working.length,
+    presentDays: att.attended,
+    workingDaysSoFar: att.working,
   };
 
   const todayInfo: TodayInfo = {
@@ -165,9 +170,20 @@ export async function teamToday(ids: number[] | null = null, now = new Date()) {
   };
 }
 
-/** One month of someone's calendar (any month; future days are marked, not computed). For the mobile app. */
-export async function employeeMonth(employeeId: number, month: string, now = new Date()): Promise<CalendarDay[]> {
+/** A day's facts for monthTotals() (the counters on My attendance, web and app). */
+export const monthDayOf = (v: DayView, today: string): MonthDay => ({
+  status: v.status,
+  future: v.date > today,
+  lateMinutes: v.lateMinutes,
+  workedMinutes: v.workedMinutes,
+  overtimeMinutes: v.overtimeMinutes,
+  punchedOut: !!v.record?.punchOutAt,
+  halfLeave: v.flags.includes("HALF_DAY_LEAVE"),
+});
+
+/** One month of someone's calendar (any month; future days are marked, not computed) and its counters. For the mobile app. */
+export async function employeeMonth(employeeId: number, month: string, now = new Date()): Promise<{ days: CalendarDay[]; totals: MonthTotals }> {
   const today = istDate(now);
   const days = await monthView(employeeId, monthDates(month));
-  return days.map((d) => toCalendarDay(d, today));
+  return { days: days.map((d) => toCalendarDay(d, today)), totals: monthTotals(days.map((d) => monthDayOf(d, today))) };
 }

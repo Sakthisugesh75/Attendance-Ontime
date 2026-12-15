@@ -16,10 +16,14 @@ export const musterEditSchema = z
     punchIn: hhmm,
     punchOut: hhmm,
     status: z.union([z.literal("AUTO"), z.enum(OVERRIDE_STATUSES)]),
+    /** With status LEAVE: the leave type it comes out of (the day is recorded as an approved leave) */
+    leaveTypeId: z.number().int().positive().nullable().optional(),
+    leaveHalf: z.enum(["NONE", "FIRST", "SECOND"]).optional(),
     remarks: z.string().trim().max(500),
     reason,
   })
   .superRefine((v, ctx) => {
+    if (v.status === "LEAVE" && !v.leaveTypeId) ctx.addIssue({ code: "custom", path: ["leaveTypeId"], message: "Pick the leave type it comes out of" });
     if (v.punchOut && !v.punchIn) ctx.addIssue({ code: "custom", path: ["punchIn"], message: "Add the punch-in time too" });
     if (v.punchIn && v.punchOut && v.punchOut <= v.punchIn) ctx.addIssue({ code: "custom", path: ["punchOut"], message: "Punch-out must be after punch-in" });
   });
@@ -35,9 +39,12 @@ export const bulkMarkSchema = z
     scope: z.enum(["ALL", "SELECTED"]),
     employeeIds: z.array(z.number().int().positive()).max(1000),
     action: z.enum(BULK_ACTIONS),
+    /** With action LEAVE: the leave type each person's day comes out of */
+    leaveTypeId: z.number().int().positive().nullable().optional(),
     reason,
   })
   .superRefine((v, ctx) => {
+    if (v.action === "LEAVE" && !v.leaveTypeId) ctx.addIssue({ code: "custom", path: ["leaveTypeId"], message: "Pick the leave type it comes out of" });
     if (v.scope === "SELECTED" && v.employeeIds.length === 0) ctx.addIssue({ code: "custom", path: ["employeeIds"], message: "Pick at least one employee" });
   });
 export type BulkMarkInput = z.input<typeof bulkMarkSchema>;

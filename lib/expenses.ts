@@ -107,7 +107,8 @@ export async function isExpenseApprover(user: SessionUser): Promise<boolean> {
   return !!user.employeeId && (await prisma.employee.count({ where: { managerId: user.employeeId, deletedAt: null } })) > 0;
 }
 
-export async function approvalClaims(user: SessionUser, params: ExpenseListParams) {
+/** `limit`: the list shows the oldest 500; the Excel export takes everything (up to 20,000). */
+export async function approvalClaims(user: SessionUser, params: ExpenseListParams, limit = 500) {
   const scope = await approverScope(user);
   if (!scope) return { rows: [], waiting: 0, toPay: { count: 0, amount: 0 } };
   const manages = hasPermission(user, "expenses.manage");
@@ -119,7 +120,7 @@ export async function approvalClaims(user: SessionUser, params: ExpenseListParam
       where: { AND: [scope, notSelf, statusWhere(params.status, open), monthWhere(params.month)] },
       include: claimInclude,
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-      take: 500,
+      take: limit,
     }),
     manages ? prisma.expenseClaim.aggregate({ where: { AND: [scope, notSelf, { status: "APPROVED" }] }, _count: true, _sum: { amount: true } }) : null,
   ]);

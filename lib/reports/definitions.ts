@@ -1,5 +1,6 @@
 import { STATUS_META } from "@/lib/status";
 import { formatClock, formatDate, formatDuration } from "@/lib/time";
+import { attendanceRate } from "@/lib/attendance/rate";
 import { leaveUnits, musterTotals, payrollFigures, toHours } from "./aggregate";
 import type { ColKind, DayFacts, EmployeeDays, ReportColumn, ReportRow, ReportTable, ReportValue } from "./types";
 
@@ -58,7 +59,7 @@ function monthlySummary(list: EmployeeDays[]): ReportTable {
         worked: t.workedMinutes,
         avgIn: ins.length ? Math.round(ins.reduce((s, m) => s + m, 0) / ins.length) : null,
         overtime: t.overtimeMinutes,
-        attendance: expected.length ? Math.round((attended.length / expected.length) * 100) : null,
+        attendance: attendanceRate(days.map((d) => ({ status: d.status, offDay: !!d.holiday || d.weeklyOff, future: d.future }))).rate,
       };
     }),
   };

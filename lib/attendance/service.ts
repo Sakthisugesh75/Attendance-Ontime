@@ -8,6 +8,7 @@ import { groupByDate, holidayFor, type BranchHoliday } from "@/lib/branch-rules"
 import { publish } from "@/lib/live-signal";
 import { sandwichedDays, type OffKind } from "@/lib/validations/requests";
 import { computeDayStatus, type DayInput, type DayResult } from "./compute-status";
+import { placementOn } from "./placement";
 import { isWeeklyOff, type WeeklyOffPattern, type WeeklyOffRuleLike } from "./weekly-off";
 
 const shiftInclude = { days: true } as const;
@@ -37,6 +38,13 @@ interface CtxEmployee {
   designationId?: number | null;
   /** Home branch: decides which branch-only holidays apply */
   branchId?: number | null;
+  /** Earlier branches / departments / designations by start date (see placementOn) */
+  placements?: { from: string; branchId: number | null; departmentId: number | null; designationId: number | null }[];
+}
+
+/** Branch, department and designation of an employee on a date. */
+function placeOf(emp: CtxEmployee, ymd: string) {
+  return placementOn({ branchId: emp.branchId ?? null, departmentId: emp.departmentId ?? null, designationId: emp.designationId ?? null }, emp.placements ?? [], ymd);
 }
 
 interface CtxRequest {
@@ -58,7 +66,16 @@ export async function loadContext(employeeIds: number[], from: string, to: strin
   const [employees, shifts, rules, holidays, requests, records, wfhHours] = await Promise.all([
     prisma.employee.findMany({
       where: { id: { in: employeeIds } },
-      select: { id: true, joiningDate: true, exitDate: true, departmentId: true, designationId: true, branchId: true, shifts: { orderBy: { effectiveFrom: "asc" } } },
+      select: {
+        id: true,
+        joiningDate: true,
+        exitDate: true,
+        departmentId: true,
+        designationId: true,
+        branchId: true,
+        shifts: { orderBy: { effectiveFrom: "asc" } },
+        placements: { orderBy: { effectiveFrom: "asc" } },
+      },
     }),
     prisma.shift.findMany({ include: shiftInclude }),
     prisma.weeklyOffRule.findMany(),
@@ -104,6 +121,7 @@ export async function loadContext(employeeIds: number[], from: string, to: strin
           departmentId: e.departmentId,
           designationId: e.designationId,
           branchId: e.branchId,
+          placements: e.placements.map((p) => ({ from: dbToYmd(p.effectiveFrom), branchId: p.branchId, departmentId: p.departmentId, designationId: p.designationId })),
         },
       ]),
     ),
@@ -154,9 +172,10 @@ export interface DayView extends DayResult {
 
 /** Weekly off, holiday or neither, for one employee on a date (the same rules as the day itself). */
 function offKindOn(ctx: AttendanceContext, emp: CtxEmployee, ymd: string): OffKind {
-  if (holidayFor(ctx.holidays, ymd, emp.branchId ?? null)) return "holiday";
+  const place = placeOf(emp, ymd);
+  if (holidayFor(ctx.holidays, ymd, place.branchId)) return "holiday";
   const shift = shiftFor(ctx, emp.id, ymd);
-  return isWeeklyOff(ctx.rules, ymd, { shiftId: shift?.id ?? null, departmentId: emp.departmentId, designationId: emp.designationId }) ? "weekly" : null;
+  return isWeeklyOff(ctx.rules, ymd, { shiftId: shift?.id ?? null, departmentId: place.departmentId, designationId: place.designationId }) ? "weekly" : null;
 }
 
 /**
@@ -180,11 +199,15 @@ export function computeFromContext(ctx: AttendanceContext, employeeId: number, y
     : null;
   const record = ctx.records.get(recordKey(employeeId, ymd)) ?? null;
   const today = istDate(now);
-  const holiday = holidayFor(ctx.holidays, ymd, emp.branchId ?? null);
-  const weeklyOff = isWeeklyOff(ctx.rules, ymd, { shiftId: shift?.id ?? null, departmentId: emp.departmentId, designationId: emp.designationId });
+  const place = placeOf(emp, ymd);
+  const holiday = holidayFor(ctx.holidays, ymd, place.branchId);
+  const weeklyOff = isWeeklyOff(ctx.rules, ymd, { shiftId: shift?.id ?? null, departmentId: place.departmentId, designationId: place.designationId });
 
   const reqs = ctx.requests.filter((r) => r.employeeId === employeeId && r.from <= ymd && r.to >= ymd);
-  const leaveRequest = reqs.find((r) => r.type === "LEAVE");
+  // Two half-day leaves on one date (e.g. CL first half + SL second half) make a full day of leave.
+  const leaves = reqs.filter((r) => r.type === "LEAVE");
+  const bothHalves = leaves.some((r) => r.halfDay === "FIRST") && leaves.some((r) => r.halfDay === "SECOND");
+  const leaveRequest = bothHalves ? { ...leaves[0]!, halfDay: null } : leaves.find((r) => !r.halfDay) ?? leaves[0];
   const leave = leaveRequest && (holiday || weeklyOff) && !leaveCoversDayOff(ctx, emp, leaveRequest, ymd) ? undefined : leaveRequest;
   const permission = reqs.find((r) => r.type === "PERMISSION" && r.startTime && r.endTime);
   const wfh = reqs.some((r) => r.type === "WFH");

@@ -169,7 +169,8 @@ export async function employeeRoleReports(): Promise<boolean> {
  * One day for a reviewer: every report from employees in reach, and the active employees in
  * reach who were expected (not on leave, holiday or weekly off) but haven't sent one.
  */
-export async function teamDay(ymd: string, reach: number[] | null, now = new Date()) {
+/** `selfId`: the reviewer's own employee id (null for a Super Admin): their report isn't theirs to review. */
+export async function teamDay(ymd: string, reach: number[] | null, now = new Date(), selfId: number | null = null) {
   const day = ymdToDb(ymd);
   const [reports, employees] = await Promise.all([
     prisma.dailyReport.findMany({
@@ -241,7 +242,7 @@ export async function teamDay(ymd: string, reach: number[] | null, now = new Dat
       submitted: rows.length,
       missing: missing.length,
       blocked: rows.filter((r) => r.blocked).length,
-      awaitingReview: rows.filter((r) => !r.reviewed).length,
+      awaitingReview: rows.filter((r) => !r.reviewed && r.employee.id !== selfId).length,
       notExpected,
       notRequired,
     },
@@ -264,11 +265,12 @@ function missingNote(h: DayHint | undefined): string | null {
  * and haven't sent that day's report.
  */
 /**
- * Reports still awaiting review on days OTHER than the one being viewed (within the reviewer's reach,
- * over the last 60 days), so the per-day Team inbox can point to stragglers from earlier days. The
- * reviewer's own report is dropped (they can't review it) unless they are a Super Admin. Null when none.
+ * Reports still awaiting review (within the reviewer's reach, over the last 60 days): on days OTHER
+ * than `date` (the per-day Team inbox points to stragglers), or on any day when `date` is null (the
+ * sidebar count). The reviewer's own report is dropped (they can't review it) unless they are a
+ * Super Admin. Null when none.
  */
-export async function pendingReviewsElsewhere(opts: { date: string; reach: number[] | null; excludeEmployeeId?: number | null; now?: Date }) {
+export async function pendingReviewsElsewhere(opts: { date: string | null; reach: number[] | null; excludeEmployeeId?: number | null; now?: Date }) {
   const today = istDate(opts.now ?? new Date());
   const employeeId: Prisma.IntFilter = {};
   if (opts.reach) employeeId.in = opts.reach;
@@ -276,7 +278,7 @@ export async function pendingReviewsElsewhere(opts: { date: string; reach: numbe
   const rows = await prisma.dailyReport.findMany({
     where: {
       reviewedAt: null,
-      date: { gte: ymdToDb(addDays(today, -60)), lte: ymdToDb(today), not: ymdToDb(opts.date) },
+      date: { gte: ymdToDb(addDays(today, -60)), lte: ymdToDb(today), ...(opts.date && { not: ymdToDb(opts.date) }) },
       ...(Object.keys(employeeId).length ? { employeeId } : {}),
     },
     select: { date: true },
@@ -357,10 +359,12 @@ export interface HistoryRow extends ReportRow {
  */
 export async function reportHistory(o: { from: string; to: string; reach: number[] | null; page: number; pageSize: number } & ReportFilter) {
   const where = historyWhere(o.from, o.to, o.reach, o);
-  const [total, waiting, people] = await Promise.all([
+  const [total, waiting, people, oldest] = await Promise.all([
     prisma.dailyReport.count({ where }),
     prisma.dailyReport.count({ where: { ...where, reviewedAt: null } }),
     prisma.dailyReport.groupBy({ by: ["employeeId"], where }).then((g) => g.length),
+    // The oldest one still waiting (same filters), so the summary can link straight to reviewing it.
+    prisma.dailyReport.findFirst({ where: { ...where, reviewedAt: null }, orderBy: { date: "asc" }, select: { date: true } }),
   ]);
   const pageCount = Math.max(1, Math.ceil(total / o.pageSize));
   const page = Math.min(Math.max(1, o.page), pageCount);
@@ -375,7 +379,7 @@ export async function reportHistory(o: { from: string; to: string; reach: number
     ...toRow(r),
     employee: { id: r.employee.id, code: r.employee.code, name: r.employee.fullName, department: r.employee.department?.name ?? "" },
   }));
-  return { rows, total, waiting, reviewed: total - waiting, people, page, pageCount };
+  return { rows, total, waiting, reviewed: total - waiting, people, page, pageCount, oldestWaiting: oldest ? dbToYmd(oldest.date) : null };
 }
 
 export type ReportHistory = Awaited<ReturnType<typeof reportHistory>>;

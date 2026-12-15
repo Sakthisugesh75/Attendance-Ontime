@@ -351,6 +351,8 @@ export const leaveTypeSchema = z
     /** Sandwich rule: weekly offs / holidays between leave days count as leave */
     sandwichWeeklyOffs: z.boolean().default(false),
     sandwichHolidays: z.boolean().default(false),
+    /** Joining year: quota cut to the months left */
+    prorateJoiners: z.boolean().default(true),
     /** Designations allowed to use it; empty = everyone */
     designationIds: z.array(z.number().int().positive()).max(200).default([]),
   })

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { calculatePay, type CalcComponent } from "@/lib/payroll/calculate";
-import { annualTax, professionalTax, typicalMonth, type StatContext } from "@/lib/payroll/statutory";
+import { annualTax, professionalTax, replacedCodes, typicalMonth, type StatContext } from "@/lib/payroll/statutory";
 import { DEFAULT_PERSON, DEFAULT_STATUTORY, esiPeriodStart, monthsLeftInFy, type StatutoryRules } from "@/lib/validations/payroll-statutory";
 
 const comp = (id: number, code: string, extra: Partial<CalcComponent> = {}): CalcComponent => ({
@@ -143,6 +143,15 @@ describe("professional tax", () => {
     expect(professionalTax(tn, "2026-08", 20000, 20000, 80000, 0).amount).toBe(0);
     expect(professionalTax(tn, "2027-03", 4000, 4000, 20000, 0).amount).toBe(180);
   });
+  it("Tamil Nadu: someone leaving before September pays the half-year's tax in their last month", () => {
+    // Leaves 31 Jul on ₹40,000 a month: Apr–Jul = ₹1,60,000 → ₹1,250
+    expect(professionalTax(tn, "2026-07", 40000, 40000, 120000, 0, true).amount).toBe(1250);
+  });
+  it("Tamil Nadu: the half-year's tax is still known outside the collection months (for the income-tax projection)", () => {
+    const r = professionalTax(tn, "2026-11", 50000, 50000, 50000, 0);
+    expect(r.amount).toBe(0);
+    expect(r.full).toBe(1250);
+  });
   it("Tamil Nadu spread over the months", () => {
     expect(professionalTax({ ...tn, collect: "SPREAD" }, "2026-11", 20000, 20000, 0, 0).amount).toBe(208);
   });
@@ -240,5 +249,16 @@ describe("typical month (salary form summary)", () => {
     expect(r.lines.find((l) => l.code === "PT")?.amount).toBe(208);
     expect(r.lines.find((l) => l.code === "TDS")?.amount).toBe(8125);
     expect(r.lines.find((l) => l.code === "PF")?.amount).toBe(1800);
+  });
+});
+
+describe("parts the government rules replace", () => {
+  it("covers company-paid shares and bonus too, so nothing is counted twice", () => {
+    const r = structuredClone(DEFAULT_STATUTORY);
+    r.bonus.enabled = true;
+    r.bonus.mode = "MONTHLY";
+    r.gratuity.enabled = true;
+    const s = replacedCodes(r);
+    for (const c of ["PF", "PF_ER", "EPF_ER", "EPS", "ESI", "ESI_ER", "LWF_ER", "GRATUITY", "BONUS"]) expect(s.has(c)).toBe(true);
   });
 });

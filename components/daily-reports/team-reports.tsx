@@ -18,7 +18,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { DatePicker } from "@/components/ui/date-picker";
 import { remindMissing } from "@/lib/actions/daily-reports";
 import type { TeamDay, TeamReportRow } from "@/lib/daily-reports";
 import { addDays, formatDate, formatDuration, WEEKDAYS, weekdayOf } from "@/lib/time";
@@ -76,13 +76,14 @@ export function TeamReports({ day, today, currentEmployeeId, isSuperAdmin }: { d
           <Button variant="ghost" size="icon" className="size-11 md:size-9" onClick={() => setDate(addDays(day.date, -1))} aria-label="Previous day">
             <ChevronLeft />
           </Button>
-          <Input type="date" value={day.date} max={today} onChange={(e) => setDate(e.target.value)} aria-label="Report date" className="h-11 w-36 border-0 bg-transparent px-1 tabular-nums shadow-none focus-visible:ring-0 md:h-9" />
+          <DatePicker value={day.date} max={today} onChange={setDate} label="Report date" />
           <Button variant="ghost" size="icon" className="size-11 md:size-9" onClick={() => setDate(addDays(day.date, 1))} disabled={day.date >= today} aria-label="Next day">
             <ChevronRight />
           </Button>
         </div>
         <p className="text-body text-ink-2 tabular-nums">
-          {day.date === today ? "Today" : WEEKDAYS[weekdayOf(day.date)]} · {formatDate(day.date)}
+          {/* The picker shows the date itself; this says which day it is. */}
+          {day.date === today ? "Today" : WEEKDAYS[weekdayOf(day.date)]}
         </p>
         {day.date !== today && (
           <Button variant="link" size="sm" className="px-1" onClick={() => setDate(today)}>

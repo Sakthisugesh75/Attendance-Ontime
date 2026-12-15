@@ -6,9 +6,11 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { recomputeRange } from "@/lib/attendance/service";
 import { writeAudit } from "@/lib/audit";
+import { recountLeaves } from "@/lib/leave-recount";
 import { prisma } from "@/lib/prisma";
+import { lockedMonthAmong } from "@/lib/requests";
 import { actionUser, Forbidden, type SessionUser } from "@/lib/session";
-import { dbToYmd, formatDate, ymdToDb } from "@/lib/time";
+import { dbToYmd, formatDate, monthLabel, ymdToDb } from "@/lib/time";
 import { holidayDates, holidaySchema, newHolidaySchema, type HolidayInput, type NewHolidayInput } from "@/lib/validations/holidays";
 
 export type HolidayResult = { ok: true; message: string } | { ok: false; error: string; field?: string };
@@ -48,6 +50,18 @@ async function recomputeDate(ymd: string) {
     select: { id: true },
   });
   for (const e of employees) await recomputeRange(e.id, ymd, ymd);
+}
+
+/** A locked payroll month is final: no holiday can be added, moved or removed inside it. */
+async function lockBlock(dates: string[]): Promise<string | null> {
+  const month = await lockedMonthAmong(dates);
+  return month ? `Payroll for ${monthLabel(month)} is locked, so its holidays can't change. Unlock the month in Payroll first.` : null;
+}
+
+/** Leaves over changed holiday dates are counted again; a short note for the message when any changed. */
+async function recount(dates: string[], actorId: number): Promise<string> {
+  const n = await recountLeaves(dates, actorId, "Holidays changed");
+  return n ? ` · ${n} approved leave${n === 1 ? "" : "s"} counted again` : "";
 }
 
 function revalidate() {
@@ -96,6 +110,8 @@ export async function createHoliday(input: NewHolidayInput): Promise<HolidayResu
       if (clash) takenOn.set(d, clash.name);
     }
     const free = dates.filter((d) => !takenOn.has(d));
+    const lockedMsg = await lockBlock(free);
+    if (lockedMsg) return fail(lockedMsg, "date");
     if (!free.length) {
       if (dates.length === 1) return fail(`${formatDate(v.date)} is already ${takenOn.get(v.date)}.`, "date");
       return fail("Every day in this range already has a holiday.", "toDate");
@@ -110,13 +126,14 @@ export async function createHoliday(input: NewHolidayInput): Promise<HolidayResu
       }
     });
     for (const d of free) await recomputeDate(d);
+    const note = await recount(free, actor.id);
     revalidate();
 
-    if (dates.length === 1) return { ok: true, message: `${v.name} added on ${formatDate(v.date)}` };
+    if (dates.length === 1) return { ok: true, message: `${v.name} added on ${formatDate(v.date)}${note}` };
     const skipped = dates.filter((d) => takenOn.has(d)).map((d) => `${formatDate(d).slice(0, 6)} (${takenOn.get(d)})`);
     return {
       ok: true,
-      message: `${v.name} added on ${rangeLabel(v.date, dates.at(-1)!)} · ${free.length} day${free.length === 1 ? "" : "s"}${skipped.length ? `. Skipped ${skipped.join(", ")}: already a holiday` : ""}`,
+      message: `${v.name} added on ${rangeLabel(v.date, dates.at(-1)!)} · ${free.length} day${free.length === 1 ? "" : "s"}${skipped.length ? `. Skipped ${skipped.join(", ")}: already a holiday` : ""}${note}`,
     };
   });
 }
@@ -133,6 +150,8 @@ export async function updateHoliday(id: number, input: HolidayInput): Promise<Ho
     checkBranches(actor, before.branches.map((b) => b.branchId));
     const branchIds = await validBranchIds(v.branchIds);
     checkBranches(actor, branchIds);
+    const lockedMsg = await lockBlock([dbToYmd(before.date), v.date]);
+    if (lockedMsg) return fail(lockedMsg, "date");
     const clash = holidayClash(await holidaysOn([v.date]), { id, date: v.date, name: v.name, branchIds });
     if (clash) return fail(`${formatDate(v.date)} is already ${clash.name}${clash.branchIds.length ? " for some of these branches" : ""}.`, "date");
 
@@ -148,8 +167,9 @@ export async function updateHoliday(id: number, input: HolidayInput): Promise<Ho
     const oldDate = dbToYmd(before.date);
     if (oldDate !== v.date) await recomputeDate(oldDate);
     await recomputeDate(v.date);
+    const note = await recount([oldDate, v.date], actor.id);
     revalidate();
-    return { ok: true, message: `${after.name} saved` };
+    return { ok: true, message: `${after.name} saved${note}` };
   });
 }
 
@@ -160,6 +180,8 @@ export async function deleteHoliday(id: number): Promise<HolidayResult> {
     const before = await prisma.holiday.findUnique({ where: { id }, include: { branches: { select: { branchId: true } } } });
     if (!before) return fail("This holiday no longer exists.");
     checkBranches(actor, before.branches.map((b) => b.branchId));
+    const lockedMsg = await lockBlock([dbToYmd(before.date)]);
+    if (lockedMsg) return fail(lockedMsg);
     await prisma.$transaction(async (tx) => {
       // Remove its branch links first: not every MySQL install enforces the cascade.
       await tx.holidayBranch.deleteMany({ where: { holidayId: id } });
@@ -167,7 +189,8 @@ export async function deleteHoliday(id: number): Promise<HolidayResult> {
       await writeAudit({ actorId: actor.id, action: "DELETE", entity: "Holiday", entityId: id, before: snapshot(before, before.branches.map((b) => b.branchId)) }, tx);
     });
     await recomputeDate(dbToYmd(before.date));
+    const note = await recount([dbToYmd(before.date)], actor.id);
     revalidate();
-    return { ok: true, message: `${before.name} removed` };
+    return { ok: true, message: `${before.name} removed${note}` };
   });
 }

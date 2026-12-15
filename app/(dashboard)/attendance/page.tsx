@@ -9,7 +9,8 @@ import { Button } from "@/components/ui/button";
 import { MonthSwitcher } from "@/components/layout/month-switcher";
 import { EmptyState, PageHeader, Panel } from "@/components/layout/page-header";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import type { CalendarDay } from "@/lib/attendance/dashboard";
+import { monthDayOf, type CalendarDay } from "@/lib/attendance/dashboard";
+import { monthTotals } from "@/lib/attendance/rate";
 import { monthView } from "@/lib/attendance/service";
 import { getBalances } from "@/lib/requests";
 import { prisma } from "@/lib/prisma";
@@ -72,13 +73,8 @@ export default async function AttendancePage({ searchParams }: { searchParams: P
     isFuture: v.date > today,
   }));
   const shown = days.filter((d) => d.date <= today).reverse();
-  const totals = {
-    present: days.filter((d) => d.status && ["PRESENT", "LATE", "HALF_DAY", "WFH", "ON_DUTY", "PERMISSION"].includes(d.status)).length,
-    late: days.filter((d) => d.lateMinutes > 0).length,
-    absent: days.filter((d) => d.status === "ABSENT").length,
-    worked: days.reduce((s, d) => s + (d.record?.punchOutAt ? d.workedMinutes : 0), 0),
-    overtime: days.reduce((s, d) => s + d.overtimeMinutes, 0),
-  };
+  // The same counters as the app (lib/attendance/rate.ts monthTotals).
+  const totals = monthTotals(days.map((d) => monthDayOf(d, today)));
 
   return (
     <div className="space-y-6 lg:space-y-8">

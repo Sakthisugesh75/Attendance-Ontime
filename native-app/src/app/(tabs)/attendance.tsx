@@ -34,7 +34,10 @@ export default function AttendanceScreen() {
   const q = useMonth(month);
   const days = useMemo(() => q.data?.days ?? [], [q.data]);
 
+  // The server works the counters out (the same as the website); this fallback is for an older server.
+  const totals = q.data?.totals;
   const counts = useMemo(() => {
+    if (totals) return totals;
     const c = { present: 0, late: 0, leave: 0, absent: 0, worked: 0 };
     for (const d of days) {
       if (d.isFuture || !d.status) continue;
@@ -46,16 +49,17 @@ export default function AttendanceScreen() {
           "WFH",
           "ON_DUTY",
           "PERMISSION",
+          "MISSING_PUNCH_OUT",
         ].includes(d.status)
       )
         c.present++;
       if (d.lateMinutes > 0) c.late++;
       if (d.status === "LEAVE") c.leave++;
-      if (d.status === "ABSENT" || d.status === "MISSING_PUNCH_OUT") c.absent++;
-      c.worked += d.workedMinutes;
+      if (d.status === "ABSENT") c.absent++;
+      if (d.outTime) c.worked += d.workedMinutes;
     }
     return c;
-  }, [days]);
+  }, [days, totals]);
 
   const lead = days.length ? (weekday(days[0]!.date) + 6) % 7 : 0;
   const cells: (CalendarDay | null)[] = [...Array(lead).fill(null), ...days];

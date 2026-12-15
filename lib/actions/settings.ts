@@ -10,12 +10,14 @@ import { recomputeRange } from "@/lib/attendance/service";
 import { ruleInForce, type WeeklyOffPattern } from "@/lib/attendance/weekly-off";
 import { approvalFlowsSchema, type ApprovalFlows } from "@/lib/approval-flow";
 import { writeAudit } from "@/lib/audit";
+import { recountLeaves } from "@/lib/leave-recount";
 import { prisma } from "@/lib/prisma";
 import { choiceOf, valueOf, type PhoneWebChoice } from "@/lib/phone-web-rule";
 import { actionUser, canReachEmployee, Forbidden, scopeEmployeeIds } from "@/lib/session";
 import { getSetting, setSetting } from "@/lib/settings";
 import { looksLikeImage } from "@/lib/upload-guards";
-import { addDays, dbToYmd, formatDate, istDate, ymdToDb } from "@/lib/time";
+import { addDays, dbToYmd, formatDate, istDate, monthLabel, ymdToDb } from "@/lib/time";
+import { eachDate } from "@/lib/validations/requests";
 import {
   allocateYearSchema,
   buildPattern,
@@ -102,10 +104,38 @@ async function recomputeEmployees(from: string, to: string, scope: { shiftId?: n
     },
     select: { id: true, joiningDate: true },
   });
+  // Locked payroll months are final: their stored days are left as they were paid.
+  const locked = await prisma.payslip.findMany({
+    where: { employeeId: { in: employees.map((e) => e.id) }, run: { status: "LOCKED", month: { gte: start.slice(0, 7), lte: end.slice(0, 7) } } },
+    select: { employeeId: true, run: { select: { month: true } } },
+  });
+  const isLocked = new Set(locked.map((p) => `${p.employeeId}:${p.run.month}`));
   for (const e of employees) {
     const joined = dbToYmd(e.joiningDate);
-    await recomputeRange(e.id, joined > start ? joined : start, end);
+    let from = joined > start ? joined : start;
+    while (from <= end) {
+      const monthEnd = addDays(`${addDays(`${from.slice(0, 7)}-28`, 4).slice(0, 7)}-01`, -1);
+      const to = monthEnd < end ? monthEnd : end;
+      if (!isLocked.has(`${e.id}:${from.slice(0, 7)}`)) await recomputeRange(e.id, from, to);
+      from = addDays(to, 1);
+    }
   }
+}
+
+/** Refuses a weekly-off change reaching into a locked payroll month (from `from` to `to`, open-ended when null). */
+async function weeklyOffLock(from: string, to: string | null): Promise<string | null> {
+  const run = await prisma.payrollRun.findFirst({
+    where: { status: "LOCKED", month: { gte: from.slice(0, 7), ...(to && { lte: to.slice(0, 7) }) } },
+    orderBy: { month: "asc" },
+    select: { month: true },
+  });
+  return run ? `Payroll for ${monthLabel(run.month)} is locked, so its weekly offs can't change. Pick a date after that month, or unlock it in Payroll first.` : null;
+}
+
+/** Approved leaves over changed off days are counted again; a note for the message when any changed. */
+async function recountNote(from: string, to: string | null, actorId: number, why: string): Promise<string> {
+  const n = await recountLeaves(eachDate(from, to ?? addDays(from, MAX_RECOMPUTE_DAYS)), actorId, why);
+  return n ? ` · ${n} approved leave${n === 1 ? "" : "s"} counted again` : "";
 }
 
 // ---- Company ----------------------------------------------------------------------
@@ -291,6 +321,8 @@ export async function scheduleWeeklyOff(input: WeeklyOffInput): Promise<Settings
     const sameDay = rules.find((r) => r.effectiveFrom === effectiveFrom);
     const next = rules.find((r) => r.effectiveFrom > effectiveFrom);
     if (sameDay && sameDay.effectiveFrom <= today) return fail("A policy already starts on this date. Pick a later date.", "effectiveFrom");
+    const lockedMsg = await weeklyOffLock(effectiveFrom, next ? addDays(next.effectiveFrom, -1) : null);
+    if (lockedMsg) return fail(lockedMsg, "effectiveFrom");
     const base = sameDay ?? previous;
     if (base && JSON.stringify(buildPattern(saturday, sundayOff)) === JSON.stringify(normalise(base.pattern))) {
       return fail(`${label} is already the policy on ${formatDate(effectiveFrom)}.`, "saturday");
@@ -315,8 +347,9 @@ export async function scheduleWeeklyOff(input: WeeklyOffInput): Promise<Settings
     });
 
     await recomputeEmployees(effectiveFrom, next ? addDays(next.effectiveFrom, -1) : today);
+    const note = await recountNote(effectiveFrom, next ? addDays(next.effectiveFrom, -1) : null, actor.id, "Weekly offs changed");
     revalidateSettings();
-    return ok(effectiveFrom > today ? `${label} from ${formatDate(effectiveFrom)}. Scheduled.` : `${label} from ${formatDate(effectiveFrom)}`);
+    return ok((effectiveFrom > today ? `${label} from ${formatDate(effectiveFrom)}. Scheduled.` : `${label} from ${formatDate(effectiveFrom)}`) + note);
   });
 }
 
@@ -345,6 +378,8 @@ export async function scheduleGroupWeeklyOff(input: GroupWeeklyOffInput): Promis
     const sameDay = rules.find((r) => r.effectiveFrom === effectiveFrom);
     const next = rules.find((r) => r.effectiveFrom > effectiveFrom);
     if (sameDay && sameDay.effectiveFrom <= today) return fail("A policy for this group already starts on this date. Pick a later date.", "effectiveFrom");
+    const lockedMsg = await weeklyOffLock(effectiveFrom, next ? addDays(next.effectiveFrom, -1) : null);
+    if (lockedMsg) return fail(lockedMsg, "effectiveFrom");
     const previous = rules.filter((r) => r.effectiveFrom < effectiveFrom).at(-1) ?? null;
     const base = sameDay ?? previous;
 
@@ -372,9 +407,10 @@ export async function scheduleGroupWeeklyOff(input: GroupWeeklyOffInput): Promis
     });
 
     await recomputeEmployees(effectiveFrom, next ? addDays(next.effectiveFrom, -1) : today, target === "department" ? { departmentId: targetId } : { designationId: targetId });
+    const note = await recountNote(effectiveFrom, next ? addDays(next.effectiveFrom, -1) : null, actor.id, "Weekly offs changed");
     revalidateSettings();
     const when = effectiveFrom > today ? `from ${formatDate(effectiveFrom)}. Scheduled.` : `from ${formatDate(effectiveFrom)}`;
-    return ok(inherit ? `${group.name} follows the company policy ${when}` : `${group.name}: ${label} ${when}`);
+    return ok((inherit ? `${group.name} follows the company policy ${when}` : `${group.name}: ${label} ${when}`) + note);
   });
 }
 
@@ -413,6 +449,8 @@ export async function setCustomDate(input: CustomDateInput): Promise<SettingsRes
     if (date < addDays(istDate(), -MAX_RECOMPUTE_DAYS)) return fail("That date is more than 400 days back.", "date");
     const rule = ruleInForce(await companyRules(), date, null);
     if (!rule) return fail("No weekly-off policy covers that date.", "date");
+    const lockedMsg = await weeklyOffLock(date, date);
+    if (lockedMsg) return fail(lockedMsg, "date");
 
     const off = new Set(rule.customOffDates);
     const work = new Set(rule.customWorkDates);
@@ -424,8 +462,9 @@ export async function setCustomDate(input: CustomDateInput): Promise<SettingsRes
     await prisma.weeklyOffRule.update({ where: { id: rule.id }, data: after });
     await writeAudit({ actorId: actor.id, action: "UPDATE", entity: "WeeklyOffRule", entityId: rule.id, before: { customOffDates: rule.customOffDates, customWorkDates: rule.customWorkDates }, after });
     await recomputeEmployees(date, date);
+    const note = await recountNote(date, date, actor.id, "Custom date changed");
     revalidateSettings();
-    return ok(`${formatDate(date)} marked as ${kind === "OFF" ? "an off day" : "a working day"}`);
+    return ok(`${formatDate(date)} marked as ${kind === "OFF" ? "an off day" : "a working day"}${note}`);
   });
 }
 
@@ -436,12 +475,15 @@ export async function removeCustomDate(date: string): Promise<SettingsResult> {
     if (!parsed.success) return zodFail(parsed.error);
     const rule = ruleInForce(await companyRules(), parsed.data, null);
     if (!rule || (!rule.customOffDates.includes(date) && !rule.customWorkDates.includes(date))) return fail("That custom date no longer exists.");
+    const lockedMsg = await weeklyOffLock(date, date);
+    if (lockedMsg) return fail(lockedMsg);
     const after = { customOffDates: rule.customOffDates.filter((d) => d !== date), customWorkDates: rule.customWorkDates.filter((d) => d !== date) };
     await prisma.weeklyOffRule.update({ where: { id: rule.id }, data: after });
     await writeAudit({ actorId: actor.id, action: "UPDATE", entity: "WeeklyOffRule", entityId: rule.id, before: { customOffDates: rule.customOffDates, customWorkDates: rule.customWorkDates }, after });
     await recomputeEmployees(date, date);
+    const note = await recountNote(date, date, actor.id, "Custom date changed");
     revalidateSettings();
-    return ok(`${formatDate(date)} follows the weekly pattern again`);
+    return ok(`${formatDate(date)} follows the weekly pattern again${note}`);
   });
 }
 
@@ -538,7 +580,7 @@ export async function deleteShift(id: number): Promise<SettingsResult> {
 
 // ---- Leave types -----------------------------------------------------------------------
 
-const leaveSnapshot = (t: { code: string; name: string; yearlyQuota: Prisma.Decimal | number; isPaid: boolean; carryForward: boolean; maxCarryForward: Prisma.Decimal | number; isActive: boolean; sandwichWeeklyOffs: boolean; sandwichHolidays: boolean }) => ({
+const leaveSnapshot = (t: { code: string; name: string; yearlyQuota: Prisma.Decimal | number; isPaid: boolean; carryForward: boolean; maxCarryForward: Prisma.Decimal | number; isActive: boolean; sandwichWeeklyOffs: boolean; sandwichHolidays: boolean; prorateJoiners: boolean }) => ({
   code: t.code,
   name: t.name,
   yearlyQuota: Number(t.yearlyQuota),
@@ -548,6 +590,7 @@ const leaveSnapshot = (t: { code: string; name: string; yearlyQuota: Prisma.Deci
   isActive: t.isActive,
   sandwichWeeklyOffs: t.sandwichWeeklyOffs,
   sandwichHolidays: t.sandwichHolidays,
+  prorateJoiners: t.prorateJoiners,
 });
 
 export async function saveLeaveType(id: number | null, input: LeaveTypeInput): Promise<SettingsResult> {

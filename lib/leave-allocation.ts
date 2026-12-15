@@ -12,8 +12,19 @@ import { prisma } from "@/lib/prisma";
  */
 
 export type QuotaRule = { leaveTypeId: number; designationId: number | null; employeeId: number | null; yearlyQuota: number };
-export type LeaveTypeInfo = { id: number; yearlyQuota: number; carryForward: boolean; maxCarryForward: number };
-export type EmployeeInfo = { id: number; designationId: number | null; joiningYear: number };
+export type LeaveTypeInfo = { id: number; yearlyQuota: number; carryForward: boolean; maxCarryForward: number; prorateJoiners?: boolean };
+export type EmployeeInfo = { id: number; designationId: number | null; joiningYear: number; joiningDate?: string };
+
+/**
+ * The joining year's share of a quota: the months left, counting the joining month when they joined
+ * on or before the 15th, rounded to the nearest half day.
+ */
+export function joinerQuota(quota: number, joiningDate: string): number {
+  const month = Number(joiningDate.slice(5, 7));
+  const day = Number(joiningDate.slice(8, 10));
+  const months = 12 - month + (day <= 15 ? 1 : 0);
+  return Math.round(((quota * months) / 12) * 2) / 2;
+}
 export type BalanceFigures = { allotted: number; carriedForward: number; used: number };
 export type QuotaSource = "person" | "designation" | "default";
 
@@ -41,7 +52,8 @@ export function planBalance(
   year: number,
   row: (year: number) => BalanceFigures | undefined,
 ): { allotted: number; carriedForward: number } {
-  const allotted = quotaFor(type, emp, rules).quota;
+  const quota = quotaFor(type, emp, rules).quota;
+  const allotted = type.prorateJoiners && emp.joiningDate && year === emp.joiningYear ? joinerQuota(quota, emp.joiningDate) : quota;
   const prevYear = year - 1;
   if (!type.carryForward || prevYear < emp.joiningYear) return { allotted, carriedForward: 0 };
   const prev =
@@ -64,8 +76,8 @@ export async function loadAllocation(db: Db, employeeIds: number[], year: number
     db.employee.findMany({ where: { id: { in: employeeIds } }, select: { id: true, designationId: true, joiningDate: true } }),
     db.leaveBalance.findMany({ where: { employeeId: { in: employeeIds }, year: { gte: year - MAX_LOOKBACK - 1, lte: year } } }),
   ]);
-  const typeInfo = new Map(types.map((t) => [t.id, { id: t.id, yearlyQuota: Number(t.yearlyQuota), carryForward: t.carryForward, maxCarryForward: Number(t.maxCarryForward) }]));
-  const empInfo = new Map(employees.map((e) => [e.id, { id: e.id, designationId: e.designationId, joiningYear: e.joiningDate.getUTCFullYear() }]));
+  const typeInfo = new Map(types.map((t) => [t.id, { id: t.id, yearlyQuota: Number(t.yearlyQuota), carryForward: t.carryForward, maxCarryForward: Number(t.maxCarryForward), prorateJoiners: t.prorateJoiners }]));
+  const empInfo = new Map(employees.map((e) => [e.id, { id: e.id, designationId: e.designationId, joiningYear: e.joiningDate.getUTCFullYear(), joiningDate: e.joiningDate.toISOString().slice(0, 10) }]));
   const ruleList: QuotaRule[] = rules.map((r) => ({ leaveTypeId: r.leaveTypeId, designationId: r.designationId, employeeId: r.employeeId, yearlyQuota: Number(r.yearlyQuota) }));
   const rows = new Map(balances.map((b) => [`${b.employeeId}:${b.leaveTypeId}:${b.year}`, { id: b.id, allotted: Number(b.allotted), carriedForward: Number(b.carriedForward), used: Number(b.used) }]));
   const stored = (employeeId: number, leaveTypeId: number, y: number) => rows.get(`${employeeId}:${leaveTypeId}:${y}`);
@@ -90,4 +102,19 @@ export async function loadAllocation(db: Db, employeeIds: number[], year: number
       return t && e ? quotaFor(t, e, ruleList) : { quota: 0, source: "default" as QuotaSource };
     },
   };
+}
+
+/**
+ * After a year's used days change, the next years' stored carry forward follows, exactly as
+ * "Allocate balances" would set it. Stops at the first year with no stored row or no change.
+ */
+export async function refreshCarryForward(db: Db, employeeId: number, leaveTypeId: number, year: number) {
+  for (let y = year + 1; y <= year + 3; y++) {
+    const alloc = await loadAllocation(db, [employeeId], y);
+    const row = alloc.stored(employeeId, leaveTypeId, y);
+    if (!row) return;
+    const carriedForward = alloc.plan(employeeId, leaveTypeId, y).carriedForward;
+    if (carriedForward === row.carriedForward) return;
+    await db.leaveBalance.update({ where: { id: row.id }, data: { carriedForward } });
+  }
 }

@@ -98,6 +98,13 @@ describe("calculatePay: loss of pay and part months", () => {
     expect(none.notes.join(" ")).toMatch(/No payable days/);
   });
 
+  it("scales days outside employment to the 26-day basis (joiner on the 20th of a 30-day month)", () => {
+    const r = run({ settings: { ...settings, dayBasis: "26" }, attendance: { calendarDays: 30, employedDays: 11, lopDays: 0, overtimeHours: 0 } });
+    // 19 of 30 calendar days not employed = 16.47 basis days; paid 9.53 of 26 = 11/30 of the month (not 7/26)
+    expect(r.payableDays).toBe(9.53);
+    expect(r.factor).toBeCloseTo(11 / 30, 3);
+  });
+
   it("keeps non-prorated parts whole", () => {
     const fixedAllowance = part({ id: 4, code: "PHONE", kind: "EARNING", prorate: false });
     const r = run({ components: [...ALL, fixedAllowance], amounts: { 1: 10000, 4: 500, 14: 1000 }, attendance: { ...fullMonth, lopDays: 15 } });
@@ -127,8 +134,24 @@ describe("calculatePay: percent earnings, overtime and adjustments", () => {
     const r = run({ settings: { ...settings, overtimeMultiplier: 2 }, attendance: { ...fullMonth, overtimeHours: 5 } });
     // 16,000 / 30 / 8 = 66.666… per hour × 2 × 5
     expect(line(r, "OT")!.amount).toBe(666.67);
-    expect(r.gross).toBe(16666.67);
+    // Net rounds to ₹16,667: the 33 paise show as a "Rounding off" line so gross − deductions = net.
+    expect(line(r, "ROUND")!.amount).toBe(0.33);
+    expect(r.gross).toBe(16667);
+    expect(r.gross - r.deductions).toBe(r.net);
     expect(r.fullGross).toBe(16000);
+  });
+
+  it("works a company-paid percent of gross on every earning, percent parts included", () => {
+    const r = run({
+      components: [
+        BASIC,
+        part({ id: 2, code: "HRA", kind: "EARNING", calc: "PERCENT", percent: 40, percentOf: "BASIC" }),
+        part({ id: 30, code: "INS", kind: "EMPLOYER", calc: "PERCENT", percent: 10, percentOf: "GROSS", prorate: false }),
+      ],
+      amounts: { 1: 10000 },
+    });
+    expect(r.fullGross).toBe(14000);
+    expect(line(r, "INS")!.amount).toBe(1400);
   });
 
   it("adds no overtime when the multiplier is 0", () => {

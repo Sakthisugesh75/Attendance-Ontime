@@ -39,10 +39,14 @@ function defaults(day: DayDetail): MusterEditInput {
     punchIn: day.record?.punchIn ?? "",
     punchOut: day.record?.punchOut ?? "",
     status: day.record?.statusOverride && (OVERRIDE_STATUSES as readonly string[]).includes(day.record.statusOverride) ? (day.record.statusOverride as MusterEditInput["status"]) : "AUTO",
+    leaveTypeId: null,
+    leaveHalf: "NONE",
     remarks: day.record?.remarks ?? "",
     reason: "",
   };
 }
+
+const fmtLeft = (n: number) => `${Number.isInteger(n) ? n : n.toFixed(1)} ${n === 1 ? "day" : "days"} left`;
 
 /** Side sheet for one employee-day: punches, status, flags, history, and the edit form. */
 export function DaySheet({ target, onClose }: { target: { employeeId: number; date: string } | null; onClose: () => void }) {
@@ -332,8 +336,9 @@ function EditForm({ day, onSaved, onCancel }: { day: DayDetail; onSaved: (messag
   const [pending, start] = useTransition();
   const [formError, setFormError] = useState("");
   const form = useForm<MusterEditInput>({ resolver: zodResolver(musterEditSchema), defaultValues: defaults(day) });
-  const { register, control, formState } = form;
+  const { register, control, formState, watch } = form;
   const errors = formState.errors;
+  const onLeave = watch("status") === "LEAVE";
 
   useEffect(() => {
     form.reset(defaults(day));
@@ -399,6 +404,52 @@ function EditForm({ day, onSaved, onCancel }: { day: DayDetail; onSaved: (messag
           )}
         />
       </div>
+      {onLeave && (
+        <div className="grid gap-3 rounded-lg bg-sunken p-3 sm:grid-cols-[1fr_9rem]">
+          <div className="space-y-1.5">
+            <Label htmlFor="leaveTypeId">Leave type</Label>
+            <Controller
+              control={control}
+              name="leaveTypeId"
+              render={({ field }) => (
+                <Select value={field.value ? String(field.value) : ""} onValueChange={(v) => field.onChange(Number(v))}>
+                  <SelectTrigger id="leaveTypeId" className="w-full" aria-invalid={!!errors.leaveTypeId}>
+                    <SelectValue placeholder="Pick a leave type" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {day.leaveTypes.map((t) => (
+                      <SelectItem key={t.id} value={String(t.id)}>
+                        {t.name} <span className="text-ink-3 tabular-nums">· {t.isPaid ? fmtLeft(t.available) : "unpaid"}</span>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+            />
+            {err(errors.leaveTypeId?.message)}
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="leaveHalf">Length</Label>
+            <Controller
+              control={control}
+              name="leaveHalf"
+              render={({ field }) => (
+                <Select value={field.value ?? "NONE"} onValueChange={field.onChange}>
+                  <SelectTrigger id="leaveHalf" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="NONE">Full day</SelectItem>
+                    <SelectItem value="FIRST">First half</SelectItem>
+                    <SelectItem value="SECOND">Second half</SelectItem>
+                  </SelectContent>
+                </Select>
+              )}
+            />
+          </div>
+          <p className="text-caption text-ink-3 sm:col-span-2">Recorded as an approved leave: it comes out of this leave type&apos;s balance, and unpaid leave is loss of pay.</p>
+        </div>
+      )}
       <div className="space-y-1.5">
         <Label htmlFor="remarks">Remarks</Label>
         <Textarea id="remarks" rows={2} placeholder="Shown on the muster and in exports" {...register("remarks")} />

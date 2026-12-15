@@ -3,9 +3,10 @@ import type { Prisma } from "@prisma/client";
 import { payrollFigures, toHours } from "@/lib/reports/aggregate";
 import { loadEmployeeDays } from "@/lib/reports/data";
 import { prisma } from "@/lib/prisma";
-import { dbToYmd, monthDates } from "@/lib/time";
+import { dbToYmd, formatDate, monthDates } from "@/lib/time";
 import { calculatePay, type Adjustment, type PayResult } from "./calculate";
-import { activeCalcComponents, employedDaysIn, employedInMonthWhere, payrollSettings, structuresOn } from "./queries";
+import { blendAmounts } from "./blend";
+import { activeCalcComponents, employedDaysIn, employedInMonthWhere, payrollSettings, salaryHistoryTo, structuresOn } from "./queries";
 import { statutoryContexts } from "./statutory-context";
 import type { PayslipDetails } from "./types";
 
@@ -77,7 +78,7 @@ export async function computeMonth(month: string, reach: number[] | null, keepAd
   const last = dates.at(-1)!;
   const employed = await prisma.employee.findMany({ where: employedInMonthWhere(month, reach), select: { id: true } });
   const ids = employed.map((e) => e.id);
-  const [structures, components, settings] = await Promise.all([structuresOn(ids, last), activeCalcComponents(), payrollSettings()]);
+  const [structures, history, components, settings] = await Promise.all([structuresOn(ids, last), salaryHistoryTo(ids, last), activeCalcComponents(), payrollSettings()]);
   const withSalary = ids.filter((id) => structures.has(id));
   if (!withSalary.length) return { slips: [], missing: ids.length };
 
@@ -91,8 +92,12 @@ export async function computeMonth(month: string, reach: number[] | null, keepAd
   const slips = withSalary.flatMap((employeeId) => {
     const person = people.get(employeeId);
     if (!person) return [];
-    const s = structures.get(employeeId)!;
-    const amounts = Object.fromEntries(s.lines.map((l) => [l.componentId, Number(l.amount)]));
+    // A salary change inside the month is paid day by day (lib/payroll/blend.ts).
+    const blended = blendAmounts(
+      dates,
+      (history.get(employeeId) ?? []).filter((v, i, all) => v.from >= dates[0]! || !all[i + 1] || all[i + 1]!.from > dates[0]!),
+    );
+    const amounts = blended.amounts;
     const f = figures.get(employeeId);
     const input = {
       components,
@@ -108,6 +113,9 @@ export async function computeMonth(month: string, reach: number[] | null, keepAd
     };
     const adjustments = keepAdjustments.get(employeeId) ?? [];
     const result = calculatePay({ ...input, adjustments });
+    if (blended.changes.length > 1) {
+      result.notes.push(`Salary changed during the month: ${blended.changes.map((c) => `${c.days} day${c.days === 1 ? "" : "s"} at the salary from ${formatDate(c.from)}`).join(", ")}.`);
+    }
     const details: PayslipDetails = { ...person.details, notes: result.notes, statutory: result.statutory, calc: input };
     return [{ employeeId, result, details }];
   });

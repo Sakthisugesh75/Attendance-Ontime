@@ -301,7 +301,9 @@ export default function MoreScreen() {
           <Row
             icon={ShieldCheck}
             label="Two-step sign-in"
-            sub={m.twoStep.on ? "On" : "Off"}
+            sub={
+              m.twoStep.on ? "On" : "Off · recommended for your admin account"
+            }
             onPress={() => router.push("/security" as Href)}
           />
         )}

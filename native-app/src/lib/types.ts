@@ -149,6 +149,17 @@ export interface CalendarDay {
   isFuture: boolean;
 }
 
+/** Month counters worked out by the server (the same as on the website). */
+export interface MonthTotals {
+  present: number;
+  late: number;
+  absent: number;
+  /** Half-day leave counts ½ */
+  leave: number;
+  worked: number;
+  overtime: number;
+}
+
 export type RequestType =
   "LEAVE" | "WFH" | "PERMISSION" | "ON_DUTY" | "REGULARIZATION";
 export type RequestStatus =

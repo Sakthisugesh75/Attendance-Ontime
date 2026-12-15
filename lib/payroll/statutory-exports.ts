@@ -45,9 +45,20 @@ export function ecrName(name: string): string {
     .trim();
 }
 
-/** Days not paid this month: loss-of-pay days plus days before joining / after leaving, to whole days. */
-export function ncpDays(p: Pick<PayslipView, "lopDays" | "monthDays" | "employedDays">): number {
-  return Math.max(0, Math.round(p.lopDays + Math.max(0, p.monthDays - p.employedDays)));
+/** Calendar days in a "YYYY-MM" month (null when the month can't be read). */
+function calendarDaysOf(month: string | undefined): number | null {
+  const m = /^(\d{4})-(\d{2})$/.exec(month ?? "");
+  return m ? new Date(Date.UTC(Number(m[1]), Number(m[2]), 0)).getUTCDate() : null;
+}
+
+/**
+ * Days not paid this month: loss-of-pay days plus days before joining / after leaving, to whole days.
+ * Employment is counted in calendar days, so the gap is taken from the calendar month, not from the
+ * 26/30-day pay basis (on a 26-day basis a full month would otherwise hide, or a joiner shrink, NCP days).
+ */
+export function ncpDays(p: Pick<PayslipView, "lopDays" | "monthDays" | "employedDays"> & { month?: string }): number {
+  const calendar = calendarDaysOf(p.month) ?? p.monthDays;
+  return Math.max(0, Math.round(p.lopDays + Math.max(0, calendar - p.employedDays)));
 }
 
 // ── PF ────────────────────────────────────────────────────────────────────────
@@ -185,7 +196,9 @@ export function esiRows(slips: PayslipView[], month: string, exits: Record<numbe
       }
       const exit = exits[p.employeeId];
       const left = !!exit && exit.slice(0, 7) === month;
-      const days = Math.max(0, Math.round(p.payableDays));
+      // Days paid in the calendar month (ESIC counts calendar days, not a 26 / 30-day pay basis).
+      const calendar = calendarDaysOf(p.month);
+      const days = calendar === null ? Math.max(0, Math.round(p.payableDays)) : Math.max(0, calendar - ncpDays(p));
       if (!p.details.esiNumber) note = note ? `${note}; no IP number` : "No IP number: add it before uploading";
       return {
         employeeId: p.employeeId,

@@ -3,6 +3,7 @@ import type { AttendanceStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getSetting } from "@/lib/settings";
 import { addDays, istDate, istMinutes, monthDates, weekdayOf, ymdToDb } from "@/lib/time";
+import { attendanceRate } from "./rate";
 import { computeFromContext, loadContext, type DayView } from "./service";
 
 /** Statuses that mean the person worked (in office, remote or on duty). */
@@ -78,8 +79,6 @@ export async function monthOverview(month: string, ids: number[] | null = null, 
 
   const withIn = everyDay.filter((v) => v.record?.punchInAt && v.status && WORKED.includes(v.status) && !v.holiday && !v.weeklyOff);
   const complete = everyDay.filter((v) => v.record?.punchInAt && v.record?.punchOutAt && v.workedMinutes > 0);
-  const expected = everyDay.filter((v) => v.status && !NOT_EXPECTED.includes(v.status));
-  const worked = expected.filter((v) => WORKED.includes(v.status!));
 
   const trend: TrendPoint[] = all.map((date) => {
     const day = everyDay.filter((v) => v.date === date);
@@ -143,7 +142,8 @@ export async function monthOverview(month: string, ids: number[] | null = null, 
       avgInMinutes: withIn.length ? Math.round(withIn.reduce((s, v) => s + istMinutes(v.record!.punchInAt!, v.date), 0) / withIn.length) : null,
       punctualityPct: withIn.length ? Math.round((onTime.length / withIn.length) * 100) : null,
       avgWorkedMinutes: complete.length ? Math.round(complete.reduce((s, v) => s + v.workedMinutes, 0) / complete.length) : null,
-      attendancePct: expected.length ? Math.round((worked.length / expected.length) * 100) : null,
+      // Same definition as every other screen (lib/attendance/rate.ts).
+      attendancePct: attendanceRate(everyDay.map((v) => ({ status: v.status, offDay: !!v.holiday || v.weeklyOff }))).rate,
       pendingApprovals,
     },
     trend,

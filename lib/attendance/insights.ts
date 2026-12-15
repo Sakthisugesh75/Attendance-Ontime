@@ -1,6 +1,7 @@
 import "server-only";
 import type { AttendanceStatus } from "@prisma/client";
 import { addDays, istDate, istMinutes, monthDates, weekdayOf } from "@/lib/time";
+import { attendanceRate, isWorkingDay, targetFor } from "./rate";
 import { monthView, type DayView } from "./service";
 
 /** One day of the last-7-days hours chart. */
@@ -54,19 +55,18 @@ export interface Insights {
 }
 
 const OFF = new Set<AttendanceStatus>(["HOLIDAY", "WEEKLY_OFF", "NOT_JOINED", "EXITED"]);
-const ATTENDED = new Set<AttendanceStatus>(["PRESENT", "LATE", "HALF_DAY", "WFH", "ON_DUTY", "PERMISSION"]);
 const ON_TIME = new Set<AttendanceStatus>(["PRESENT", "WFH", "ON_DUTY", "PERMISSION"]);
 
 const avg = (xs: number[]) => (xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.length) : null);
 
 /** Rate, average in-time, average hours and late count for finished days. */
 function periodStats(days: DayView[]) {
-  const working = days.filter((d) => d.status && !OFF.has(d.status));
-  const attended = working.filter((d) => ATTENDED.has(d.status!));
+  // Working days, and the rate, as on every other screen (lib/attendance/rate.ts).
+  const working = days.filter((d) => isWorkingDay({ status: d.status, offDay: !!d.holiday || d.weeklyOff }));
   const ins = working.filter((d) => d.record?.punchInAt).map((d) => istMinutes(d.record!.punchInAt!, d.date));
   const hours = days.filter((d) => d.record?.punchInAt && d.record.punchOutAt).map((d) => d.workedMinutes);
   return {
-    rate: working.length ? Math.round((attended.length / working.length) * 100) : null,
+    rate: attendanceRate(days.map((d) => ({ status: d.status, offDay: !!d.holiday || d.weeklyOff }))).rate,
     avgIn: avg(ins),
     avgWorked: avg(hours),
     late: days.filter((d) => d.lateMinutes > 0).length,
@@ -105,7 +105,7 @@ export async function employeeInsights(employeeId: number, now = new Date()): Pr
       weekday: weekdayOf(d.date),
       status: d.status,
       worked: d.workedMinutes,
-      target: d.timing && !d.holiday && !d.weeklyOff ? d.timing.fullDayMinutes : 0,
+      target: targetFor(d),
       late: d.lateMinutes,
       isToday: d.date === today,
       isFuture: d.date > today,
@@ -139,10 +139,12 @@ export async function employeeInsights(employeeId: number, now = new Date()): Pr
     const s = d.status;
     if (s === "LATE") mix.late++;
     else if (s === "HALF_DAY") mix.half++;
-    else if (s === "LEAVE" || s === "PERMISSION") mix.leave++;
-    else if (s === "ABSENT" || s === "MISSING_PUNCH_OUT") mix.absent++;
+    else if (s === "LEAVE") mix.leave++;
+    else if (s === "ABSENT") mix.absent++;
     else if (s === "HOLIDAY" || s === "WEEKLY_OFF") mix.off++;
-    else if (s === "PRESENT" || s === "WFH" || s === "ON_DUTY") mix.present++;
+    // The same days the attendance rate counts as attended (and the muster's Present column):
+    // a permission is a worked day with a short break; a missing punch-out is a worked day to fix.
+    else if (s === "PRESENT" || s === "WFH" || s === "ON_DUTY" || s === "PERMISSION" || s === "MISSING_PUNCH_OUT") mix.present++;
   }
 
   return {

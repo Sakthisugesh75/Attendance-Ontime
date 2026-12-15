@@ -4,6 +4,7 @@ import { RunPanel } from "@/components/payroll/run-panel";
 import { SalariesPanel } from "@/components/payroll/salaries-panel";
 import { SetupPanel } from "@/components/payroll/setup-panel";
 import { activeCalcComponents, componentRows, missingSalaries, payrollSettings, recentRuns, runForMonth, salaryList } from "@/lib/payroll/queries";
+import { lockNotBefore } from "@/lib/payroll/lock";
 import { prisma } from "@/lib/prisma";
 import { requirePermission, scopeEmployeeIds } from "@/lib/session";
 import { getSetting } from "@/lib/settings";
@@ -54,10 +55,10 @@ export default async function PayrollPage({ searchParams }: { searchParams: Prom
     );
   }
 
-  const [run, missing, recent] = await Promise.all([runForMonth(month, reach), missingSalaries(month, reach), recentRuns()]);
+  const [run, missing, recent, settings] = await Promise.all([runForMonth(month, reach), missingSalaries(month, reach), recentRuns(), payrollSettings()]);
   return (
     <PayrollFrame view="run">
-      <RunPanel month={month} current={current} run={run} missing={missing} recent={recent} />
+      <RunPanel month={month} current={current} run={run} missing={missing} recent={recent} lockFrom={lockNotBefore(month, istDate(), settings.lockFromDay)} />
     </PayrollFrame>
   );
 }

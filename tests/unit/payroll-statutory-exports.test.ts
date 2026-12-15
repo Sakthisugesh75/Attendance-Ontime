@@ -78,6 +78,9 @@ describe("PF ECR", () => {
     expect(lines).toHaveLength(2);
     expect(lines[1]!.split("#~#")[9]).toBe("11");
     expect(ncpDays({ lopDays: 0, monthDays: 31, employedDays: 31 })).toBe(0);
+    // On a 26-day pay basis NCP days still come from the calendar month
+    expect(ncpDays({ month: "2026-12", lopDays: 0, monthDays: 26, employedDays: 31 })).toBe(0);
+    expect(ncpDays({ month: "2026-12", lopDays: 1, monthDays: 26, employedDays: 12 })).toBe(20);
   });
 
   it("leaves out people without a valid UAN and lists them", () => {

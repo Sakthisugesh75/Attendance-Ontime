@@ -13,10 +13,11 @@ export default async function MusterPage({ searchParams }: { searchParams: Promi
   const reach = await scopeEmployeeIds(user);
   const p = musterParams.parse(await searchParams);
   const month = p.month ?? istDate().slice(0, 7);
-  const [data, departments, allBranches] = await Promise.all([
+  const [data, departments, allBranches, leaveTypes] = await Promise.all([
     loadMuster(month, p.dept ?? null, reach, new Date(), p.branch ?? null),
     prisma.department.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
     branchOptions(),
+    prisma.leaveType.findMany({ where: { isActive: true }, orderBy: { id: "asc" }, select: { id: true, name: true, isPaid: true } }),
   ]);
   const branches = user.branchIds && !user.isSuperAdmin ? allBranches.filter((b) => user.branchIds!.includes(b.id)) : allBranches;
 
@@ -31,6 +32,7 @@ export default async function MusterPage({ searchParams }: { searchParams: Promi
       initialQuery={p.q}
       canEdit={hasPermission(user, "attendance.edit")}
       canExport={hasPermission(user, "reports.export")}
+      leaveTypes={leaveTypes}
     />
   );
 }

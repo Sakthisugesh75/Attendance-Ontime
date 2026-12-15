@@ -39,7 +39,7 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
     hasEmployee ? requestFormOptions(user.employeeId!) : null,
     hasEmployee && view === "mine" ? getBalances(user.employeeId!, Number(year)) : null,
     hasEmployee && view === "mine" ? listMyRequests(user.employeeId!) : null,
-    view === "approvals" ? listApprovals(params, reach) : null,
+    view === "approvals" ? listApprovals(params, reach, user) : null,
     view === "approvals"
       ? prisma.employee.findMany({ where: { deletedAt: null, ...(reach && { id: { in: reach } }) }, select: { id: true, fullName: true, code: true }, orderBy: { fullName: "asc" } })
       : null,

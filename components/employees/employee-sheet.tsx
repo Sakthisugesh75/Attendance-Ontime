@@ -48,6 +48,7 @@ function defaults(options: EmployeeFormOptions, employee?: EmployeeDetail | null
       remoteAllowedUntil: employee.remoteAllowedUntil,
       shiftId: employee.shiftId ?? options.shifts[0]?.id ?? 0,
       shiftEffectiveFrom: options.today,
+      moveEffectiveFrom: options.today,
       login: { enabled: !!employee.user?.isActive, accessRoleId: employee.user?.accessRoleId ?? options.employeeRoleId },
     };
   }
@@ -68,6 +69,7 @@ function defaults(options: EmployeeFormOptions, employee?: EmployeeDetail | null
     remoteAllowedUntil: "",
     shiftId: options.shifts.find((s) => s.isDefault)?.id ?? options.shifts[0]?.id ?? 0,
     shiftEffectiveFrom: "",
+    moveEffectiveFrom: "",
     login: { enabled: true, accessRoleId: options.employeeRoleId },
   };
 }
@@ -107,6 +109,12 @@ export function EmployeeSheet({
   const status = watch("status");
   const loginEnabled = watch("login.enabled");
   const shiftChanged = editing && watch("shiftId") !== employee?.shiftId;
+  // A move (branch, department, designation) changes which holidays and weekly offs apply from a date.
+  const moved =
+    editing &&
+    (watch("branchId") !== (employee?.branchId ?? options.branches[0]?.id ?? null) ||
+      (watch("department") ?? "").trim() !== (employee?.department ?? "") ||
+      (watch("designation") ?? "").trim() !== (employee?.designation ?? ""));
   const isSuperAdminRecord = employee?.user?.role === "SUPER_ADMIN";
   const lockedOut = isSuperAdminRecord && !access.isSuperAdmin;
   const ownAccount = !!employee?.user && employee.user.id === access.userId;
@@ -252,6 +260,14 @@ export function EmployeeSheet({
                       );
                     }}
                   />
+                </div>
+              )}
+              {moved && (
+                <div className="space-y-2 rounded-md border border-dashed border-line p-3">
+                  <Label htmlFor="moveEffectiveFrom">Move takes effect on</Label>
+                  <Input id="moveEffectiveFrom" type="date" className="w-full sm:w-48" min={watch("joiningDate")} {...register("moveEffectiveFrom")} />
+                  <p className="text-caption text-ink-3">Days before this keep the old branch&apos;s holidays and the old weekly offs.</p>
+                  {err(errors.moveEffectiveFrom?.message)}
                 </div>
               )}
               <div className="grid gap-4 sm:grid-cols-2">

@@ -1,7 +1,7 @@
 "use server";
 
 import { randomBytes } from "node:crypto";
-import { loadAllocation } from "@/lib/leave-allocation";
+import { loadAllocation, refreshCarryForward } from "@/lib/leave-allocation";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Prisma } from "@prisma/client";
@@ -14,10 +14,10 @@ import { approverLevel, canDecideStep, isFirstStepApproval, nextStep, type Appro
 import { publish } from "@/lib/live-signal";
 import { notifyUsers } from "@/lib/notifications";
 import { prisma } from "@/lib/prisma";
-import { lockedPayrollMonth, requestDetail, requestFormOptions, requestSummary, validateNewRequest, type RequestDetail, type RequestFormOptions } from "@/lib/requests";
+import { leaveYearParts, lockedPayrollMonth, requestDetail, requestFormOptions, requestSummary, validateNewRequest, type RequestDetail, type RequestFormOptions } from "@/lib/requests";
 import { actionUser, canReachEmployee, Forbidden, hasPermission, type SessionUser } from "@/lib/session";
 import { getSetting } from "@/lib/settings";
-import { dbToYmd, istDate, monthLabel, ymdToDb } from "@/lib/time";
+import { dbToYmd, formatDate, istDate, monthLabel, ymdToDb } from "@/lib/time";
 import {
   ATTACHMENT_MAX_BYTES,
   ATTACHMENT_TYPES,
@@ -92,7 +92,7 @@ async function storeAttachment(employeeId: number, a: NonNullable<Submission["at
   return rel;
 }
 
-const decideInclude = { leaveType: true, employee: { select: { userId: true, fullName: true } } } satisfies Prisma.AttendanceRequestInclude;
+const decideInclude = { leaveType: true, employee: { select: { userId: true, fullName: true, exitDate: true, deletedAt: true } } } satisfies Prisma.AttendanceRequestInclude;
 type DecidableRequest = Prisma.AttendanceRequestGetPayload<{ include: typeof decideInclude }>;
 
 /**
@@ -286,6 +286,63 @@ export async function createRequestForEmployee(form: FormData): Promise<RequestR
   }
 }
 
+/**
+ * HR marking someone on leave from the muster: an approved leave request for that day, entered by
+ * HR, so it comes out of the chosen leave type's balance and is paid (or not) like any other leave.
+ * Needs the muster's edit permission and the person in reach (never yourself, Super Admins excepted).
+ * Every leave rule applies (balance, clashes, closed payroll months).
+ */
+export async function recordLeaveDay(input: { employeeId: number; date: string; leaveTypeId: number; halfDay: "FIRST" | "SECOND" | null; reason: string }): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+  const input_ = z
+    .object({ employeeId: z.number().int().positive(), date: z.string(), leaveTypeId: z.number().int().positive({ error: "Pick a leave type" }), halfDay: z.enum(["FIRST", "SECOND"]).nullable(), reason: z.string() })
+    .safeParse(input);
+  if (!input_.success) return { ok: false, error: input_.error.issues[0]!.message };
+  const p = input_.data;
+  let actor: SessionUser;
+  try {
+    actor = await actionUser("attendance.edit");
+  } catch (err) {
+    if (err instanceof Forbidden) return { ok: false, error: err.message };
+    throw err;
+  }
+  if (!(await canReachEmployee(actor, p.employeeId))) return { ok: false, error: "That employee is outside your team." };
+  if (!actor.isSuperAdmin && p.employeeId === actor.employeeId) return { ok: false, error: "You can't change your own attendance. Ask HR or your manager." };
+  // Marking leave approves it on the spot, so only someone who may give the final approval for
+  // leave under the approval flow can do it (Settings → Policies → Approval flow).
+  const flow = (await getSetting("approvals")).LEAVE;
+  if (flow !== "AUTO") {
+    const step = nextStep(flow, "PENDING", false);
+    const level = approverLevel(actor);
+    if (!hasPermission(actor, "requests.approve") || !canDecideStep(step, level) || isFirstStepApproval(step, level)) {
+      return { ok: false, error: "Leave needs an admin's approval here. Record it under Requests so it goes for approval, or ask an admin to mark it." };
+    }
+  }
+  const emp = await prisma.employee.findFirst({ where: { id: p.employeeId, deletedAt: null }, select: { fullName: true } });
+  if (!emp) return { ok: false, error: "Employee not found." };
+  const name = emp.fullName;
+  const parsed = requestSchema.safeParse({ type: "LEAVE", leaveTypeId: p.leaveTypeId, fromDate: p.date, toDate: p.date, halfDay: p.halfDay ?? "NONE", startTime: "", endTime: "", reason: p.reason });
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]!.message };
+  const v = normalizeRequest(parsed.data);
+  const check = await validateNewRequest(p.employeeId, v, name);
+  if (!check.ok) return { ok: false, error: check.error };
+  const s: Submission = { v, days: check.days, sandwich: check.sandwich, attachment: null };
+  try {
+    const { decided, created } = await prisma.$transaction(async (tx) => {
+      await recheck(tx, p.employeeId, s, name);
+      const created = await insertRequest(tx, { actorId: actor.id, employeeId: p.employeeId, s, attachmentPath: null, enteredById: actor.id });
+      return { created, decided: await applyDecision(tx, actor, created, "APPROVE", `Marked on leave from the muster by ${actor.name}`) };
+    });
+    const summary = requestSummary({ ...v, days: s.days, leaveType: created.leaveType });
+    await settle(decided, { title: enteredNoticeTitle("LEAVE", true), body: `${summary}\nReason: ${v.reason}\nEntered by ${actor.name}`, link: "/requests" });
+    revalidate(p.employeeId);
+    return { ok: true, message: `${name}: ${summary}, taken from the leave balance` };
+  } catch (err) {
+    if (err instanceof Forbidden || err instanceof DecisionError) return { ok: false, error: err.message };
+    console.error("recordLeaveDay failed", err);
+    return { ok: false, error: "Could not record the leave. Try again." };
+  }
+}
+
 /** The "New request" form figures (balances, caps used, punches, clashes) for another employee. */
 export async function loadEntryOptions(
   employeeId: number,
@@ -424,6 +481,57 @@ async function applyFirstStep(tx: Prisma.TransactionClient, actor: SessionUser, 
 }
 
 /**
+ * Takes one year's share of a leave from that year's balance: the stored row, or the planned one
+ * (custom quota + carry forward) if the year has none yet. Paid leave can't go past what's left.
+ */
+async function chargeLeave(
+  tx: Prisma.TransactionClient,
+  employeeId: number,
+  leaveTypeId: number,
+  type: { name: string; isPaid: boolean },
+  part: { year: number; days: number },
+  named: boolean,
+) {
+  const { year, days } = part;
+  const where = named ? ` in ${year}` : "";
+  const alloc = await loadAllocation(tx, [employeeId], year);
+  const bal = alloc.figures(employeeId, leaveTypeId);
+  const left = bal.allotted + bal.carriedForward - bal.used;
+  if (type.isPaid && days > left + 1e-9) throw new DecisionError(`Not enough ${type.name} left${where} (${fmtDays(Math.max(left, 0))}).`);
+  await tx.leaveBalance.upsert({
+    where: { employeeId_leaveTypeId_year: { employeeId, leaveTypeId, year } },
+    create: { employeeId, leaveTypeId, year, allotted: bal.allotted, carriedForward: bal.carriedForward, used: days },
+    update: { used: { increment: days } },
+  });
+  // Next year's carry forward follows what is left this year.
+  await refreshCarryForward(tx, employeeId, leaveTypeId, year);
+  // Read back with a lock: two approvals at the same moment can each fit alone but not together.
+  if (type.isPaid) {
+    const [row] = await tx.$queryRaw<{ used: unknown; allotted: unknown; carriedForward: unknown }[]>`SELECT used, allotted, carriedForward FROM LeaveBalance WHERE employeeId = ${employeeId} AND leaveTypeId = ${leaveTypeId} AND year = ${year} FOR UPDATE`;
+    if (row && Number(row.used) > Number(row.allotted) + Number(row.carriedForward) + 1e-9) throw new DecisionError(`Not enough ${type.name} left${where}.`);
+  }
+}
+
+/**
+ * Gives a cancelled leave's days back, latest year first. A year never goes below zero used: what it
+ * doesn't hold goes back to the year before (a leave across the new year approved before the
+ * split was charged wholly to its first year).
+ */
+async function refundLeave(tx: Prisma.TransactionClient, employeeId: number, leaveTypeId: number, parts: { year: number; days: number }[]) {
+  let carry = 0;
+  for (const part of [...parts].reverse()) {
+    const want = part.days + carry;
+    const row = await tx.leaveBalance.findUnique({ where: { employeeId_leaveTypeId_year: { employeeId, leaveTypeId, year: part.year } }, select: { used: true } });
+    const back = Math.min(want, Math.max(0, Number(row?.used ?? 0)));
+    if (back > 0) {
+      await tx.leaveBalance.update({ where: { employeeId_leaveTypeId_year: { employeeId, leaveTypeId, year: part.year } }, data: { used: { decrement: back } } });
+      await refreshCarryForward(tx, employeeId, leaveTypeId, part.year);
+    }
+    carry = Math.round((want - back) * 10) / 10;
+  }
+}
+
+/**
  * The decision itself, inside the caller's transaction: status (guarded against a second
  * approver), leave balance, regularized punches and the audit rows. Shared by the approvals
  * inbox and by HR recording a request that is approved on the spot.
@@ -442,7 +550,6 @@ async function applyDecision(
   const from = dbToYmd(r.fromDate);
   const to = dbToYmd(r.toDate);
   const days = r.days === null ? 0 : Number(r.days);
-  const year = Number(from.slice(0, 4));
   const cancelling = r.status === "CANCEL_REQUESTED";
   const next = cancelling ? (decision === "APPROVE" ? "CANCELLED" : "APPROVED") : decision === "APPROVE" ? "APPROVED" : "REJECTED";
   const summary = requestSummary({ type: r.type, fromDate: from, toDate: to, days: r.days === null ? null : days, leaveType: r.leaveType, startTime: r.startTime, endTime: r.endTime });
@@ -459,29 +566,22 @@ async function applyDecision(
     const locked = await lockedPayrollMonth(tx, r.employeeId, from, to);
     if (locked) throw new DecisionError(`Payroll for ${monthLabel(locked)} is already locked, so these days can't change now. Unlock that month first.`);
   }
+  // Things may have changed since the request was sent: the person left, or the leave type was retired.
+  if (decision === "APPROVE" && !cancelling) {
+    if (r.employee.deletedAt) throw new DecisionError(`${r.employee.fullName} is no longer in the employee list.`);
+    if (r.employee.exitDate && dbToYmd(r.employee.exitDate) < to) {
+      throw new DecisionError(`${r.employee.fullName}'s last working day is ${formatDate(dbToYmd(r.employee.exitDate))}, before the end of this request. Reject it, or ask them to send it again for the right dates.`);
+    }
+    if (r.type === "LEAVE" && r.leaveType && !r.leaveType.isActive) throw new DecisionError(`${r.leaveType.name} is no longer in use. Reject this one and ask for another leave type.`);
+  }
 
-  if (r.type === "LEAVE" && r.leaveTypeId && days > 0) {
-    if (!cancelling && decision === "APPROVE") {
-      // Stored balance, or the planned one (custom quota + carry forward) if this year has none yet.
-      const alloc = await loadAllocation(tx, [r.employeeId], year);
-      const bal = alloc.figures(r.employeeId, r.leaveTypeId);
-      const left = bal.allotted + bal.carriedForward - bal.used;
-      if (r.leaveType!.isPaid && days > left + 1e-9) throw new DecisionError(`Not enough ${r.leaveType!.name} left (${fmtDays(Math.max(left, 0))}).`);
-      await tx.leaveBalance.upsert({
-        where: { employeeId_leaveTypeId_year: { employeeId: r.employeeId, leaveTypeId: r.leaveTypeId, year } },
-        create: { employeeId: r.employeeId, leaveTypeId: r.leaveTypeId, year, allotted: bal.allotted, carriedForward: bal.carriedForward, used: days },
-        update: { used: { increment: days } },
-      });
-      // Read back with a lock: two approvals at the same moment can each fit alone but not together.
-      if (r.leaveType!.isPaid) {
-        const [row] = await tx.$queryRaw<{ used: unknown; allotted: unknown; carriedForward: unknown }[]>`SELECT used, allotted, carriedForward FROM LeaveBalance WHERE employeeId = ${r.employeeId} AND leaveTypeId = ${r.leaveTypeId} AND year = ${year} FOR UPDATE`;
-        if (row && Number(row.used) > Number(row.allotted) + Number(row.carriedForward) + 1e-9) throw new DecisionError(`Not enough ${r.leaveType!.name} left.`);
-      }
-    } else if (cancelling && decision === "APPROVE") {
-      await tx.leaveBalance.updateMany({
-        where: { employeeId: r.employeeId, leaveTypeId: r.leaveTypeId, year },
-        data: { used: { decrement: days } },
-      });
+  if (r.type === "LEAVE" && r.leaveTypeId && days > 0 && decision === "APPROVE") {
+    // Leave across the new year is charged to (and given back to) each year's balance.
+    const parts = await leaveYearParts({ ...r, fromDate: from, toDate: to, days });
+    if (!cancelling) {
+      for (const part of parts) await chargeLeave(tx, r.employeeId, r.leaveTypeId, r.leaveType!, part, parts.length > 1);
+    } else {
+      await refundLeave(tx, r.employeeId, r.leaveTypeId, parts);
     }
   }
 

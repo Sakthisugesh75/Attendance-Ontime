@@ -21,7 +21,14 @@ export interface DayFacts {
   /** Date is after today (IST) */
   future: boolean;
   /** Approved leave request covering this day, if any */
-  leave: { code: string | null; name: string | null; paid: boolean; half: boolean } | null;
+  leave: {
+    code: string | null;
+    name: string | null;
+    paid: boolean;
+    half: boolean;
+    /** Two half-day leaves on one date of which only one is paid: half a day paid, half unpaid */
+    mixed?: boolean;
+  } | null;
   remarks: string | null;
   /** Shift start for that weekday (minutes), null when the shift has no timing */
   shiftStart: number | null;

@@ -26,10 +26,33 @@ import { StatutoryPanel } from "./statutory-panel";
 
 type Kind = "EARNING" | "DEDUCTION" | "EMPLOYER";
 
+/** The Government rules section that works out a replaced deduction. */
+const GOV_SECTION: Record<string, string> = {
+  PF: "Provident fund (PF)",
+  VPF: "Provident fund (PF)",
+  EPF: "Provident fund (PF)",
+  PF_ER: "Provident fund (PF)",
+  EPF_ER: "Provident fund (PF)",
+  EPS: "Provident fund (PF)",
+  EDLI: "Provident fund (PF)",
+  PF_ADMIN: "Provident fund (PF)",
+  ESI: "ESI",
+  ESI_ER: "ESI",
+  LWF_ER: "Labour Welfare Fund",
+  GRATUITY: "Gratuity",
+  BONUS: "Bonus",
+  BONUS_PROV: "Bonus",
+  PT: "Professional tax",
+  LWF: "Labour Welfare Fund",
+  TDS: "Income tax (TDS)",
+  IT: "Income tax (TDS)",
+  INCOMETAX: "Income tax (TDS)",
+};
+
 /** How a part is worked out, in words. */
 export function ruleText(c: ComponentRow): string {
   if (c.calc === "PERCENT") {
-    const base = c.percentOf === "GROSS" ? "gross" : "Basic";
+    const base = c.percentOf === "GROSS" ? (c.kind === "EARNING" ? "the fixed parts" : "gross") : "Basic";
     return `${c.percent}% of ${base}${c.maxAmount !== null ? `, at most ${rupees(c.maxAmount)}` : ""}${c.grossLimit !== null ? `, only when gross is up to ${rupees(c.grossLimit)}` : ""}`;
   }
   if (c.calc === "SLAB") return `By gross: ${(c.slabs ?? []).map((s) => `${s.upTo === null ? "above" : `up to ${rupees(s.upTo)}`} ${rupees(s.amount)}`).join(" · ")}`;
@@ -113,16 +136,31 @@ export function SetupPanel({ components, settings, rules }: { components: Compon
                         <span className="ml-2 text-caption text-ink-3">{c.code}</span>
                         {c.isBasic && <span className="ml-2 rounded-full bg-sunken px-2 py-0.5 text-caption">Basic</span>}
                         {!c.isActive && <span className="ml-2 text-caption">Off</span>}
-                        {c.kind === "DEDUCTION" && replaced.has(c.code) && (
+                        {replaced.has(c.code.toUpperCase()) && (
                           <span className="mt-1 flex w-fit items-center gap-1 rounded-full bg-sunken px-2 py-0.5 text-caption text-ink-2">
                             <Landmark aria-hidden className="size-3.5 shrink-0" /> Worked out by the government rules
                           </span>
                         )}
                       </TableCell>
                       <TableCell className={cn(T.td, "max-w-96 tabular-nums")}>
-                        <span className="line-clamp-2">{ruleText(c)}</span>
+                        {/* The part's own figures aren't used while a government rule works it out: don't show stale ones. */}
+                        <span className="line-clamp-2">{replaced.has(c.code.toUpperCase()) ? `As set in ${GOV_SECTION[c.code.toUpperCase()] ?? "Government rules"} below` : ruleText(c)}</span>
                       </TableCell>
-                      <TableCell className={T.td}>{c.calc === "FIXED" ? (c.prorate ? "Reduced" : "Paid in full") : c.calc === "SLAB" ? "On earned gross" : "On earned pay"}</TableCell>
+                      <TableCell className={T.td}>
+                        {replaced.has(c.code.toUpperCase()) ? (
+                          <span className="text-ink-3">By the rule</span>
+                        ) : c.calc === "FIXED" ? (
+                          c.prorate ? (
+                            "Reduced"
+                          ) : (
+                            "Paid in full"
+                          )
+                        ) : c.calc === "SLAB" ? (
+                          "On earned gross"
+                        ) : (
+                          "On earned pay"
+                        )}
+                      </TableCell>
                       <TableCell className={cn(T.td, "py-2 text-right whitespace-nowrap")}>
                         <Button variant="ghost" size="icon" aria-label={`Edit ${c.name}`} onClick={() => edit(c)}>
                           <Pencil />
@@ -153,8 +191,16 @@ function SettingsCard({ settings }: { settings: PayrollSettings }) {
   const [hours, setHours] = useState(String(settings.hoursPerDay));
   const [ot, setOt] = useState(String(settings.overtimeMultiplier));
   const [roundNet, setRoundNet] = useState(settings.roundNet);
+  const [lockWhen, setLockWhen] = useState<"END" | "DAY">(settings.lockFromDay === null ? "END" : "DAY");
+  const [lockDay, setLockDay] = useState(String(settings.lockFromDay ?? 25));
   const [error, setError] = useState("");
-  const dirty = dayBasis !== settings.dayBasis || Number(hours) !== settings.hoursPerDay || Number(ot) !== settings.overtimeMultiplier || roundNet !== settings.roundNet;
+  const lockFromDay = lockWhen === "END" ? null : Number(lockDay);
+  const dirty =
+    dayBasis !== settings.dayBasis ||
+    Number(hours) !== settings.hoursPerDay ||
+    Number(ot) !== settings.overtimeMultiplier ||
+    roundNet !== settings.roundNet ||
+    lockFromDay !== settings.lockFromDay;
 
   return (
     <form
@@ -164,7 +210,7 @@ function SettingsCard({ settings }: { settings: PayrollSettings }) {
         e.preventDefault();
         start(async () => {
           setError("");
-          const res = await savePayrollSettings({ dayBasis, hoursPerDay: Number(hours), overtimeMultiplier: Number(ot), roundNet });
+          const res = await savePayrollSettings({ dayBasis, hoursPerDay: Number(hours), overtimeMultiplier: Number(ot), roundNet, lockFromDay });
           if (!res.ok) return setError(res.error);
           toast.success(res.message);
           router.refresh();
@@ -207,6 +253,35 @@ function SettingsCard({ settings }: { settings: PayrollSettings }) {
           </span>
           <Switch aria-label="Round net pay to the rupee" checked={roundNet} onCheckedChange={setRoundNet} />
         </label>
+        <div className="space-y-1.5 sm:col-span-2">
+          <Label htmlFor="pay-lock">A month can be locked</Label>
+          <div className="flex flex-wrap items-center gap-3">
+            <Select value={lockWhen} onValueChange={(v) => setLockWhen(v as "END" | "DAY")}>
+              <SelectTrigger id="pay-lock" className="w-full sm:w-64">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="END">After the month ends</SelectItem>
+                <SelectItem value="DAY">From a day of the month</SelectItem>
+              </SelectContent>
+            </Select>
+            {lockWhen === "DAY" && (
+              <span className="flex items-center gap-2">
+                <Label htmlFor="pay-lock-day" className="sr-only">
+                  Day of the month
+                </Label>
+                <span className="text-body text-ink-2">from the</span>
+                <Input id="pay-lock-day" type="number" inputMode="numeric" min={1} max={31} step={1} value={lockDay} onChange={(e) => setLockDay(e.target.value)} className="w-24 tabular-nums" />
+                <span className="text-body text-ink-2">of the month</span>
+              </span>
+            )}
+          </div>
+          <p className="text-caption text-ink-3">
+            {lockWhen === "END"
+              ? "Every day's attendance is known before payslips are final. Recommended."
+              : "For paying before month end. The days still to come are paid as if attended; fix any difference next month with an adjustment. A day past the month's end means its last day."}
+          </p>
+        </div>
       </div>
       <FormError>{error}</FormError>
       <div className="flex items-center justify-end gap-3">
@@ -349,7 +424,7 @@ function ComponentSheet({ open, onOpenChange, component, replaced }: { open: boo
           </div>
 
           {kind === "EMPLOYER" && <p className="-mt-2 text-caption text-ink-3">Paid by the company on top of the salary, such as group insurance or a meal card. It shows in the cost to company, not in gross pay or deductions.</p>}
-          {kind === "DEDUCTION" && replaced.has(code.trim().toUpperCase()) && (
+          {replaced.has(code.trim().toUpperCase()) && (
             <Note>While its government rule is on (Payroll → Setup → Government rules), this part is worked out by that rule and the amount here isn&apos;t used.</Note>
           )}
 
@@ -367,9 +442,12 @@ function ComponentSheet({ open, onOpenChange, component, replaced }: { open: boo
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="BASIC">Basic</SelectItem>
-                    <SelectItem value="GROSS">Gross</SelectItem>
+                    <SelectItem value="GROSS">{kind === "EARNING" ? "The fixed parts (each person's own amounts)" : "Gross"}</SelectItem>
                   </SelectContent>
                 </Select>
+                {kind === "EARNING" && percentOf === "GROSS" && (
+                  <p className="text-caption text-ink-3">An earning can&apos;t be a percent of a gross that includes itself, so this is a percent of the parts with each person&apos;s own amount.</p>
+                )}
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="cmp-max">At most per month (optional)</Label>

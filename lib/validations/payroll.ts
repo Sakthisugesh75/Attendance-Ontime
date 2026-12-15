@@ -7,15 +7,18 @@ import { z } from "zod";
  * - overtimeMultiplier: overtime pay per hour = (full-month gross / dayBasis / hoursPerDay) × this;
  *   0 = overtime isn't paid.
  * - roundNet: round net pay to the nearest rupee.
+ * - lockFromDay: when a month can be locked. null = after the month ends; 1–31 = from that day of
+ *   the month (for companies that pay before month end). See lib/payroll/lock.ts.
  */
 export const payrollSettingsSchema = z.object({
   dayBasis: z.enum(["CALENDAR", "30", "26"]).default("CALENDAR"),
   hoursPerDay: z.coerce.number<number>().min(1).max(24).default(8),
   overtimeMultiplier: z.coerce.number<number>().min(0).max(5).default(0),
   roundNet: z.boolean().default(true),
+  lockFromDay: z.coerce.number<number>().int("Pick a whole day").min(1, "Pick a day from 1 to 31").max(31, "Pick a day from 1 to 31").nullable().default(null),
 });
 export type PayrollSettings = z.output<typeof payrollSettingsSchema>;
-export const DEFAULT_PAYROLL_SETTINGS: PayrollSettings = { dayBasis: "CALENDAR", hoursPerDay: 8, overtimeMultiplier: 0, roundNet: true };
+export const DEFAULT_PAYROLL_SETTINGS: PayrollSettings = { dayBasis: "CALENDAR", hoursPerDay: 8, overtimeMultiplier: 0, roundNet: true, lockFromDay: null };
 
 export const DAY_BASIS_LABEL: Record<PayrollSettings["dayBasis"], string> = {
   CALENDAR: "Days in the month (28 to 31)",
@@ -112,13 +115,15 @@ export const DEFAULT_COMPONENTS: z.input<typeof componentSchema>[] = [
     percentOf: null,
     maxAmount: null,
     grossLimit: null,
+    // Tamil Nadu's half-yearly slabs (revised Oct 2024: ₹0 / 180 / 425 / 930 / 1,025 / 1,250) as a monthly sixth.
+    // Only used when the Government rules' professional tax is switched off.
     slabs: [
       { upTo: 3500, amount: 0 },
-      { upTo: 5000, amount: 22.5 },
-      { upTo: 7500, amount: 52.5 },
-      { upTo: 10000, amount: 115 },
-      { upTo: 12500, amount: 171 },
-      { upTo: null, amount: 208 },
+      { upTo: 5000, amount: 30 },
+      { upTo: 7500, amount: 70.83 },
+      { upTo: 10000, amount: 155 },
+      { upTo: 12500, amount: 170.83 },
+      { upTo: null, amount: 208.33 },
     ],
     prorate: true,
     isBasic: false,

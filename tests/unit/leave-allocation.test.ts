@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { planBalance, quotaFor, type BalanceFigures, type QuotaRule } from "@/lib/leave-allocation";
+import { joinerQuota, planBalance, quotaFor, type BalanceFigures, type QuotaRule } from "@/lib/leave-allocation";
 
 const EL = { id: 3, yearlyQuota: 12, carryForward: true, maxCarryForward: 10 };
 const CL = { id: 1, yearlyQuota: 12, carryForward: false, maxCarryForward: 0 };
@@ -62,5 +62,29 @@ describe("planBalance: carry forward", () => {
   it("a long untouched history stays bounded and still carries the cap", () => {
     const old = { ...dev, joiningYear: 1990 };
     expect(planBalance(EL, old, rules, 2026, none)).toEqual({ allotted: 15, carriedForward: 10 });
+  });
+});
+
+describe("joining-year quota", () => {
+  it("counts the months left, the joining month only when joined by the 15th", () => {
+    expect(joinerQuota(12, "2026-01-01")).toBe(12);
+    expect(joinerQuota(12, "2026-07-10")).toBe(6);
+    expect(joinerQuota(12, "2026-07-16")).toBe(5);
+    expect(joinerQuota(12, "2026-12-20")).toBe(0);
+    expect(joinerQuota(7, "2026-04-01")).toBe(5.5); // 7 × 9/12 = 5.25 → nearest half
+  });
+
+  it("cuts only the joining year, and only for leave types that ask for it", () => {
+    const joiner = { id: 8, designationId: null, joiningYear: 2026, joiningDate: "2026-07-01" };
+    const prorated = { ...CL, prorateJoiners: true };
+    expect(planBalance(prorated, joiner, [], 2026, none).allotted).toBe(6);
+    expect(planBalance(prorated, joiner, [], 2027, none).allotted).toBe(12);
+    expect(planBalance(CL, joiner, [], 2026, none).allotted).toBe(12);
+  });
+
+  it("carries forward from the cut first year", () => {
+    const joiner = { id: 8, designationId: null, joiningYear: 2026, joiningDate: "2026-10-01" };
+    // 12 × 3/12 = 3 days in 2026, none used: 3 carried into 2027.
+    expect(planBalance({ ...EL, prorateJoiners: true }, joiner, [], 2027, none)).toEqual({ allotted: 12, carriedForward: 3 });
   });
 });

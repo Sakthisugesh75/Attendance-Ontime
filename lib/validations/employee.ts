@@ -44,6 +44,8 @@ export const employeeSchema = z
     shiftId: z.number().int().positive({ message: "Pick a shift" }),
     /** On edit: when a changed shift starts. Ignored on create (the joining date is used). */
     shiftEffectiveFrom: optionalYmd,
+    /** On edit: when a new branch, department or designation takes effect ("" = today). */
+    moveEffectiveFrom: optionalYmd.default(""),
     login: z.object({
       enabled: z.boolean(),
       /** Access role for the sign-in (null = the built-in Employee role). */

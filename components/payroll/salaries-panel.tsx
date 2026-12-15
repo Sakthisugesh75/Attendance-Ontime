@@ -102,7 +102,7 @@ export function SalariesPanel({ rows, fixedParts, components, settings, rules, i
         <span>
           <span className="tabular-nums">{list.length}</span> {list.length === 1 ? "person" : "people"}
         </span>
-        <span>Monthly earnings are the full-month fixed earnings, before deductions and loss of pay.</span>
+        <span>Monthly earnings are a full month&apos;s gross (every earning part, percents included), before deductions and loss of pay.</span>
       </div>
       <EmployeePaySheet row={open} fixedParts={fixedParts} components={components} settings={settings} rules={rules} onClose={() => setOpenId(null)} />
     </section>
@@ -331,7 +331,7 @@ function SalaryForm({ data, fixedParts, components, settings, rules, onCancel, o
         <div className="space-y-1.5">
           <Label htmlFor="sal-from">Applies from</Label>
           <Input id="sal-from" type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="tabular-nums" />
-          <p className="text-caption text-ink-3">A month uses the salary in force on its last day.</p>
+          <p className="text-caption text-ink-3">A change during a month is paid day by day: the old salary up to the day before, the new one from this date.</p>
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="sal-note">Note (optional)</Label>

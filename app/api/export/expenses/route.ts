@@ -17,9 +17,11 @@ export async function GET(req: NextRequest) {
   if ("status" in res) return new Response(res.status === 401 ? "Your session has ended. Sign in again." : "You don't have permission to do that.", { status: res.status });
   const params = expenseListParams.parse({ ...Object.fromEntries(req.nextUrl.searchParams), view: "approvals" });
   try {
-    const { rows } = await approvalClaims(res.user, params);
+    const { rows } = await approvalClaims(res.user, params, 20_000);
     const days = params.month ? monthDates(params.month) : null;
-    const header = await exportHeader("Expense claims", days?.[0] ?? rows.at(-1)?.expenseDate ?? istDate(), days?.at(-1) ?? rows[0]?.expenseDate ?? istDate());
+    // Rows come in claim order, not by expense date: the period runs from the earliest to the latest date.
+    const dates = rows.map((r) => r.expenseDate).sort();
+    const header = await exportHeader("Expense claims", days?.[0] ?? dates[0] ?? istDate(), days?.at(-1) ?? dates.at(-1) ?? istDate());
     const data: ReportRow[] = rows.map((r) => ({
       name: r.employee.name,
       code: r.employee.code,
