@@ -8,6 +8,7 @@ import { EmptyState } from "@/components/layout/page-header";
 import * as T from "@/components/reports/table-styles";
 import { DrawerContent, drawerBody, drawerDescription, drawerFooter, drawerHeader, drawerTitle } from "@/components/requests/drawer";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -59,10 +60,11 @@ export function ruleText(c: ComponentRow): string {
   return "Each person's amount";
 }
 
-export function SetupPanel({ components, settings, rules }: { components: ComponentRow[]; settings: PayrollSettings; rules: StatutoryRules }) {
+export function SetupPanel({ components, settings, rules, superAdmin = false }: { components: ComponentRow[]; settings: PayrollSettings; rules: StatutoryRules; superAdmin?: boolean }) {
   const router = useRouter();
   const [editing, setEditing] = useState<ComponentRow | null>(null);
   const [open, setOpen] = useState(false);
+  const [deleting, setDeleting] = useState<ComponentRow | null>(null);
   const [pending, start] = useTransition();
   const edit = (c: ComponentRow | null) => {
     setEditing(c);
@@ -90,7 +92,7 @@ export function SetupPanel({ components, settings, rules }: { components: Compon
         <div className={cn(T.toolbar, "justify-between")}>
           <div>
             <h3 className="text-title-3 text-ink">Salary parts</h3>
-            <p className="text-caption text-ink-3">The earnings, deductions and company-paid extras on every payslip. Parts already on payslips can be turned off, not deleted.</p>
+            <p className="text-caption text-ink-3">The earnings, deductions and company-paid extras on every payslip. {superAdmin ? "Turn off parts already in use to keep salaries as they are; deleting one takes it off every salary." : "Parts already in use can be turned off, not deleted."}</p>
           </div>
           <Button variant="outline" size="sm" onClick={() => edit(null)}>
             <Plus /> New part
@@ -165,7 +167,7 @@ export function SetupPanel({ components, settings, rules }: { components: Compon
                         <Button variant="ghost" size="icon" aria-label={`Edit ${c.name}`} onClick={() => edit(c)}>
                           <Pencil />
                         </Button>
-                        <Button variant="ghost" size="icon" className="text-danger" aria-label={`Delete ${c.name}`} disabled={pending} onClick={() => act(() => deleteComponent(c.id))}>
+                        <Button variant="ghost" size="icon" className="text-danger" aria-label={`Delete ${c.name}`} disabled={pending} onClick={() => setDeleting(c)}>
                           <Trash2 />
                         </Button>
                       </TableCell>
@@ -180,7 +182,66 @@ export function SetupPanel({ components, settings, rules }: { components: Compon
       <SettingsCard settings={settings} />
       <StatutoryPanel rules={rules} />
       <ComponentSheet open={open} onOpenChange={setOpen} component={editing} replaced={replaced} />
+      <DeleteComponentDialog component={deleting} superAdmin={superAdmin} onClose={() => setDeleting(null)} />
     </div>
+  );
+}
+
+/** Confirms deleting a salary part, saying plainly what happens to salaries and payslips that use it. */
+function DeleteComponentDialog({ component: c, superAdmin, onClose }: { component: ComponentRow | null; superAdmin: boolean; onClose: () => void }) {
+  const router = useRouter();
+  const [pending, start] = useTransition();
+  const [error, setError] = useState("");
+  const inUse = !!c && (c.salaries > 0 || c.payslips > 0);
+  const blocked = inUse && !superAdmin;
+  const go = () =>
+    c &&
+    start(async () => {
+      setError("");
+      const res = await deleteComponent(c.id);
+      if (!res.ok) return setError(res.error);
+      toast.success(res.message);
+      onClose();
+      router.refresh();
+    });
+  return (
+    <Dialog open={!!c} onOpenChange={(o) => !o && !pending && (setError(""), onClose())}>
+      <DialogContent className="sm:max-w-[440px]">
+        {c && (
+          <>
+            <DialogHeader>
+              <DialogTitle className="text-title-3 text-ink">Delete {c.name}?</DialogTitle>
+              <DialogDescription className="text-body text-ink-2 tabular-nums">
+                {!inUse
+                  ? "No salary or payslip uses this part, so nothing else changes."
+                  : blocked
+                    ? `${c.name} is used on ${[c.salaries ? `${c.salaries} salar${c.salaries === 1 ? "y" : "ies"}` : "", c.payslips ? `${c.payslips} payslip${c.payslips === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ")}. Turn it off instead, or ask a Super Admin to delete it.`
+                    : `${c.name} is used on ${[c.salaries ? `${c.salaries} salar${c.salaries === 1 ? "y" : "ies"}` : "", c.payslips ? `${c.payslips} payslip${c.payslips === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ")}.`}
+              </DialogDescription>
+            </DialogHeader>
+            {inUse && !blocked && (
+              <Note>
+                {c.salaries > 0 && <>It comes off every salary that has it, so those people&apos;s pay changes the next time a month is calculated. </>}
+                {c.payslips > 0 && <>Payslips already made keep it as printed. </>}
+                Turning it off instead keeps everything as it is.
+              </Note>
+            )}
+            <FormError>{error}</FormError>
+            <DialogFooter>
+              <Button variant="outline" onClick={onClose} disabled={pending}>
+                {blocked ? "Close" : "Cancel"}
+              </Button>
+              {!blocked && (
+                <Button variant="destructive" onClick={go} disabled={pending} aria-busy={pending || undefined}>
+                  {pending && <Loader2 className="animate-spin" />}
+                  Delete
+                </Button>
+              )}
+            </DialogFooter>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -423,6 +484,12 @@ function ComponentSheet({ open, onOpenChange, component, replaced }: { open: boo
             </div>
           </div>
 
+          {component && kind !== component.kind && (component.salaries > 0 || component.payslips > 0) && (
+            <Note>
+              {component.name} is already used on {[component.salaries ? `${component.salaries} salar${component.salaries === 1 ? "y" : "ies"}` : "", component.payslips ? `${component.payslips} payslip${component.payslips === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ")}. Changing its type changes
+              those people&apos;s pay the next time a month is calculated, and reports that compare months may not add up. Payslips already made keep it as printed. Adding a new part is usually safer.
+            </Note>
+          )}
           {kind === "EMPLOYER" && <p className="-mt-2 text-caption text-ink-3">Paid by the company on top of the salary, such as group insurance or a meal card. It shows in the cost to company, not in gross pay or deductions.</p>}
           {replaced.has(code.trim().toUpperCase()) && (
             <Note>While its government rule is on (Payroll → Setup → Government rules), this part is worked out by that rule and the amount here isn&apos;t used.</Note>

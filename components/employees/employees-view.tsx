@@ -12,7 +12,10 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { LeaveTakenCell, leaveTakenText } from "@/components/requests/leave-taken";
+import { LeaveYearSelect } from "@/components/requests/leave-year-select";
 import type { EmployeeFormOptions, EmployeeRow, listEmployees } from "@/lib/employees";
+import type { LeaveSummary } from "@/lib/leave-summary";
 import { formatDate } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import type { EmployeeListParams } from "@/lib/validations/employee";
@@ -34,6 +37,8 @@ const TABS = [
 
 export function EmployeesView({
   list,
+  leave = {},
+  leaveYear,
   params,
   options,
   departments,
@@ -44,6 +49,10 @@ export function EmployeesView({
   canViewAttendance,
 }: {
   list: List;
+  /** Leave taken (from the muster roll) / allocated / left this year, by employee id */
+  leave?: Record<number, LeaveSummary>;
+  /** The year those figures are for, and the years that can be picked */
+  leaveYear?: { year: number; years: number[] };
   params: EmployeeListParams;
   options: EmployeeFormOptions;
   departments: { id: number; name: string }[];
@@ -166,6 +175,11 @@ export function EmployeesView({
         ),
       },
       {
+        id: "leave",
+        header: () => <span className="block text-right">Leave {leaveYear?.year ?? ""}</span>,
+        cell: ({ row: { original: e } }) => <LeaveTakenCell s={leave[e.id]} />,
+      },
+      {
         id: "joined",
         header: () => <SortHeader label="Joined" active={params.sort === "joined"} dir={params.dir} onClick={() => sortBy("joined")} align="right" />,
         cell: ({ row }) => <span className="block text-right whitespace-nowrap tabular-nums">{formatDate(row.original.joiningDate)}</span>,
@@ -186,6 +200,11 @@ export function EmployeesView({
                   <DropdownMenuItem onSelect={() => act("restore", e)}>
                     <RotateCcw /> Restore
                   </DropdownMenuItem>
+                  {canManage && (
+                    <DropdownMenuItem asChild>
+                      <Link href={`/employees/${e.id}?edit=1`}>Edit</Link>
+                    </DropdownMenuItem>
+                  )}
                   {access.isSuperAdmin && (
                     <>
                       <DropdownMenuSeparator />
@@ -226,7 +245,7 @@ export function EmployeesView({
       },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [params.sort, params.dir, canManage, canViewAttendance, access.isSuperAdmin, branches.length],
+    [params.sort, params.dir, canManage, canViewAttendance, access.isSuperAdmin, branches.length, leave, leaveYear?.year],
   );
 
   const table = useReactTable({ data: list.rows, columns, getCoreRowModel: getCoreRowModel(), manualPagination: true, manualSorting: true, pageCount: list.pageCount });
@@ -316,6 +335,7 @@ export function EmployeesView({
               ))}
             </SelectContent>
           </Select>
+          {leaveYear && !removedTab && <LeaveYearSelect year={leaveYear.year} years={leaveYear.years} />}
           {filtered && (
             <Button
               variant="ghost"
@@ -427,6 +447,7 @@ export function EmployeesView({
                         {e.department ? ` · ${e.department}` : ""}
                         {branches.length > 1 && e.branch ? ` · ${e.branch}` : ""}
                       </span>
+                      {leave[e.id] && <span className="block truncate text-caption text-ink-3 tabular-nums">{leaveTakenText(leave[e.id]!)}</span>}
                     </span>
                     <EmployeeStatusBadge status={e.status} />
                   </Link>

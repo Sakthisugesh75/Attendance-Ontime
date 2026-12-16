@@ -193,6 +193,50 @@ export async function getAccessUser(id: number): Promise<AccessUserRow | null> {
   return u ? toRow(u, new Date(), systemIds) : null;
 }
 
+export interface DeviceRow {
+  id: number;
+  name: string;
+  /** "Android · app 1.4.0" */
+  detail: string;
+  /** Signed in to the app now (the one-phone slot is taken) */
+  active: boolean;
+  /** Plain words: "Signed in", "Signed out (can sign in again on this phone)", "Removed by HR" */
+  state: string;
+  added: string;
+  lastSeen: string;
+}
+
+const REVOKED: Record<string, string> = {
+  "signed-out": "Signed out",
+  replaced: "Replaced by a newer sign-in",
+  "reset-by-hr": "Removed by an admin",
+  "token-reuse": "Signed out for safety (copied sign-in)",
+  expired: "Sign-in expired",
+};
+
+/** Every phone this account has used the app on, current ones first, newest first. */
+export async function userDevices(userId: number): Promise<DeviceRow[]> {
+  const rows = await prisma.mobileDevice.findMany({
+    where: { userId },
+    orderBy: [{ revokedAt: { sort: "asc", nulls: "first" } }, { lastSeenAt: "desc" }],
+    take: 30,
+    select: { id: true, name: true, platform: true, appVersion: true, createdAt: true, lastSeenAt: true, revokedAt: true, revokedReason: true, publicKey: true },
+  });
+  return rows.map((d) => ({
+    id: d.id,
+    name: d.name,
+    detail: [d.platform === "android" ? "Android" : d.platform === "ios" ? "iPhone" : d.platform, d.appVersion && `app ${d.appVersion}`].filter(Boolean).join(" · "),
+    active: !d.revokedAt,
+    state: d.revokedAt
+      ? `${REVOKED[d.revokedReason ?? ""] ?? "Removed"} · ${istStamp(d.revokedAt)}`
+      : d.publicKey
+        ? "Signed in"
+        : "Signed out (can sign in again on this phone)",
+    added: istStamp(d.createdAt),
+    lastSeen: istStamp(d.lastSeenAt),
+  }));
+}
+
 /** Options for the role pickers. */
 export async function roleOptions() {
   const roles = await prisma.accessRole.findMany({ select: { id: true, name: true, systemKey: true, scope: true } });

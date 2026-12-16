@@ -31,6 +31,9 @@ import { formatDate } from "@/lib/time";
 import { canDecideStep, waitingLabel, type ApproverLevel } from "@/lib/approval-flow";
 import { cn } from "@/lib/utils";
 import { REQUEST_TYPE_META, REQUEST_TYPES, type ApprovalParams } from "@/lib/validations/requests";
+import type { LeaveSummary } from "@/lib/leave-summary";
+import { LeaveTakenCell, leaveTakenText } from "./leave-taken";
+import { LeaveYearSelect } from "./leave-year-select";
 import { requestWhen } from "./request-meta";
 import { RequestStatusChip, RequestTypeChip } from "./request-chips";
 import { RequestDetailSheet } from "./request-detail-sheet";
@@ -45,6 +48,8 @@ const STATUS_TABS = [
 
 export function ApprovalsView({
   rows,
+  leave,
+  leaveYear,
   openCount,
   params,
   employees,
@@ -54,6 +59,9 @@ export function ApprovalsView({
   initialId,
 }: {
   rows: RequestRow[];
+  leave: Record<number, LeaveSummary>;
+  /** The year the leave figures are for, and the years that can be picked */
+  leaveYear: { year: number; years: number[] };
   openCount: number;
   params: ApprovalParams;
   employees: { id: number; name: string; code: string }[];
@@ -120,6 +128,11 @@ export function ApprovalsView({
           </span>
         ),
       },
+      {
+        id: "leave",
+        header: () => <span className="block text-right tabular-nums">Leave {leaveYear.year}</span>,
+        cell: ({ row: { original: r } }) => <LeaveTakenCell s={leave[r.employee.id]} className="text-cell" />,
+      },
       { id: "type", header: "Type", cell: ({ row: { original: r } }) => <RequestTypeChip type={r.type} label={r.leaveType?.code ?? undefined} /> },
       { id: "when", header: "Dates", cell: ({ row: { original: r } }) => <span className="text-cell font-medium whitespace-nowrap text-ink tabular-nums">{requestWhen(r)}</span> },
       { id: "reason", header: "Reason", cell: ({ row: { original: r } }) => <span className="line-clamp-1 max-w-56 text-cell text-ink-2">{r.reason}</span> },
@@ -153,7 +166,7 @@ export function ApprovalsView({
         ),
       },
     ],
-    [],
+    [leave, leaveYear.year],
   );
 
   const table = useReactTable({
@@ -252,6 +265,7 @@ export function ApprovalsView({
               ))}
             </SelectContent>
           </Select>
+          <LeaveYearSelect year={leaveYear.year} years={leaveYear.years} className="w-[calc(50%-0.25rem)]" />
           {filtered && (
             <Button variant="ghost" size="sm" onClick={() => setParams({ type: undefined, employee: undefined })}>
               Clear
@@ -323,6 +337,7 @@ export function ApprovalsView({
                           <span className="text-m-meta text-ink tabular-nums">{requestWhen(r)}</span>
                         </span>
                         <span className="mt-1 line-clamp-1 block text-m-caption text-ink-2">{r.reason}</span>
+                        {leave[r.employee.id] && <span className="mt-0.5 block truncate text-m-caption text-ink-3 tabular-nums">{leaveTakenText(leave[r.employee.id]!)}</span>}
                         {r.enteredByName && <span className="mt-0.5 block truncate text-m-caption text-ink-3">Entered by {r.enteredByName}</span>}
                         <WaitingNote r={r} />
                       </span>

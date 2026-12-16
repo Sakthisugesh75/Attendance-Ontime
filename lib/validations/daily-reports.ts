@@ -81,6 +81,34 @@ export const reviewSchema = z.object({
 });
 export type ReviewInput = z.infer<typeof reviewSchema>;
 
+const reasonText = z.string().trim().max(500, "Keep the reason under 500 characters").default("");
+
+/** Reopen or delete a report (reviewers): the reason is optional and kept in the audit log. */
+export const reportActionSchema = z.object({ id: z.number().int().positive(), reason: reasonText });
+export type ReportActionInput = z.input<typeof reportActionSchema>;
+
+/**
+ * A reviewer editing someone's report for them: any day, reviewed or not. Custom-field answers
+ * are matched to the report's own (by id), so their labels stay as they were sent.
+ */
+export const adminReportSchema = z
+  .object({
+    id: z.number().int().positive(),
+    tasks: z
+      .array(taskSchema)
+      .max(MAX_TASKS, `At most ${MAX_TASKS} tasks`)
+      .transform((rows) => rows.filter((r) => r.title)),
+    summary: z.string().trim().max(2000, "Keep the summary under 2000 characters"),
+    tomorrowPlan: z.string().trim().max(1000, "Keep the plan under 1000 characters"),
+    blockers: z.string().trim().max(1000, "Keep the blockers under 1000 characters"),
+    answers: answerInput.default([]),
+    reason: reasonText,
+  })
+  .superRefine((v, ctx) => {
+    if (totalHours(v.tasks) > 24) ctx.addIssue({ code: "custom", path: ["tasks"], message: "The hours add up to more than 24" });
+  });
+export type AdminReportInput = z.input<typeof adminReportSchema>;
+
 /** ?view=&date= on the page. A bad date falls back to today (decided by the page). */
 export const pageParams = z.object({
   view: z.enum(["mine", "team"]).optional().catch(undefined),

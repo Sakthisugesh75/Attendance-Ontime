@@ -1,6 +1,7 @@
 import { EmployeesView } from "@/components/employees/employees-view";
 import { employeeFormOptions, listEmployees } from "@/lib/employees";
 import { branchOptions } from "@/lib/branches";
+import { leaveSummaries, leaveYears, pickYear } from "@/lib/leave-summary";
 import { prisma } from "@/lib/prisma";
 import { hasPermission, requirePermission, scopeEmployeeIds } from "@/lib/session";
 import { employeeListParams } from "@/lib/validations/employee";
@@ -21,10 +22,17 @@ export default async function EmployeesPage({ searchParams }: { searchParams: Pr
     branchOptions(),
   ]);
   const branches = user.branchIds && !user.isSuperAdmin ? allBranches.filter((b) => user.branchIds!.includes(b.id)) : allBranches;
+  // Leave taken (from the muster roll) against leave allocated, for the people on this page.
+  const sp = await searchParams;
+  const leaveYearList = await leaveYears();
+  const leaveYear = pickYear(sp.year, leaveYearList);
+  const leave = params.status === "REMOVED" ? {} : await leaveSummaries(list.rows.map((r) => r.id), leaveYear);
 
   return (
     <EmployeesView
       list={list}
+      leave={leave}
+      leaveYear={{ year: leaveYear, years: leaveYearList }}
       params={params}
       options={options}
       departments={departments}

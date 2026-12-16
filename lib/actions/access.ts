@@ -13,24 +13,57 @@ import { resetDevices } from "@/lib/mobile/devices";
 import { prisma } from "@/lib/prisma";
 import { TWO_STEP_OFF } from "@/lib/two-step";
 import { actionUser, canReachEmployee, Forbidden, scopeEmployeeIds, type SessionUser } from "@/lib/session";
-import { accountRankError, diffPermissions, grantError, roleDeleteError, roleEditError, roleSchema, userActionError, type RoleInput, type UserOp } from "@/lib/validations/access";
+import {
+  accountRankError,
+  diffPermissions,
+  grantError,
+  loginIdsSchema,
+  myProfileSchema,
+  roleDeleteError,
+  roleEditError,
+  roleSchema,
+  userAccountSchema,
+  userActionError,
+  type MyProfileInput,
+  type NewUserInput,
+  type RoleInput,
+  type UserAccountInput,
+  type UserOp,
+} from "@/lib/validations/access";
 
 export type AccessResult = { ok: true; message: string; id?: number; tempPassword?: string } | { ok: false; error: string; field?: string };
 
 const fail = (error: string, field?: string): AccessResult => ({ ok: false, error, field });
 const id = z.number().int().positive();
 
+const TAKEN: Record<"email" | "phone" | "username", string> = {
+  email: "Another account already signs in with this email.",
+  phone: "Another account already signs in with this mobile number.",
+  username: "Another account already has this username.",
+};
+
 function handle(err: unknown, what: string): AccessResult {
   if (err instanceof Forbidden) return fail(err.message);
-  if (err instanceof GuardError) return fail(err.message);
+  if (err instanceof GuardError) return fail(err.message, err.field);
   const e = err as { code?: string; meta?: { target?: string | string[] } };
-  if (e?.code === "P2002") return fail("Another role already has this name.", "name");
+  if (e?.code === "P2002") {
+    const target = String(e.meta?.target ?? "");
+    const field = (["email", "phone", "username"] as const).find((f) => target.includes(f));
+    if (field) return fail(TAKEN[field], field);
+    return fail("Another role already has this name.", "name");
+  }
   console.error(`${what} failed`, err);
   return fail("Something went wrong. Try again.");
 }
 
 /** A guard-rail refusal raised inside a transaction (rolls it back). */
-class GuardError extends Error {}
+class GuardError extends Error {
+  field?: string;
+  constructor(message: string, field?: string) {
+    super(message);
+    this.field = field;
+  }
+}
 
 function revalidate(userId?: number) {
   revalidatePath("/access");
@@ -76,15 +109,6 @@ async function roleBranches(actor: SessionUser, ids: number[]): Promise<{ ok: tr
 
 // ---- Roles --------------------------------------------------------------------------
 
-const OWN_ROLE = "You can't change the role you have yourself. Ask a Super Admin.";
-
-/** Editing or deleting the role you hold would change your own access; only Super Admins (whose access never depends on it) may. */
-async function holdsRole(actor: SessionUser, roleId: number) {
-  if (actor.isSuperAdmin) return false;
-  const me = await prisma.user.findUnique({ where: { id: actor.id }, select: { accessRoleId: true } });
-  return me?.accessRoleId === roleId;
-}
-
 export async function createRole(input: RoleInput): Promise<AccessResult> {
   try {
     const actor = await actionUser("access.manage");
@@ -120,11 +144,13 @@ export async function updateRole(roleId: number, input: RoleInput): Promise<Acce
 
     const before = await prisma.accessRole.findUnique({ where: { id: roleId }, include: { branches: { select: { branchId: true } } } });
     if (!before) return fail("This role no longer exists.");
-    const editError = roleEditError(before, v);
-    if (editError) return fail(editError, editError.includes("renamed") ? "name" : undefined);
-    const grant = grantError(actor, v.permissions, v.scope);
+    const editError = roleEditError(before, v, actor);
+    if (editError) return fail(editError, editError.includes("rename") ? "name" : undefined);
+    // The Super Admin role always has every permission and reaches everyone: only its name and description change.
+    const ownerRole = before.systemKey === "SUPER_ADMIN";
+    const grant = ownerRole ? null : grantError(actor, v.permissions, v.scope);
     if (grant) return fail(grant);
-    if (await holdsRole(actor, roleId)) return fail(OWN_ROLE);
+    // Editing the role you hold yourself is fine: grantError already stops anyone widening their own access.
     if (!actor.isSuperAdmin) {
       // A role change reaches everyone who holds it, so the same rules as changing one person apply:
       // no lowering people above you, and no changing people outside your team or branches.
@@ -143,14 +169,16 @@ export async function updateRole(roleId: number, input: RoleInput): Promise<Acce
         }
       }
     }
-    const branches = before.systemKey === "SUPER_ADMIN" ? { ok: true as const, ids: [] } : await roleBranches(actor, v.branchIds ?? []);
+    const branches = ownerRole ? { ok: true as const, ids: [] } : await roleBranches(actor, v.branchIds ?? []);
     if (!branches.ok) return fail(branches.error, "branchIds");
 
     const after = await prisma.$transaction(async (tx) => {
       const updated = await tx.accessRole.update({
         where: { id: roleId },
-        // The Super Admin role is never office-only (it must always be able to fix things).
-        data: { name: v.name, description: v.description, scope: v.scope, permissions: cleanPermissions(v.permissions), dailyReports: v.dailyReports, officeOnly: before.systemKey === "SUPER_ADMIN" ? false : v.officeOnly },
+        // The Super Admin role is never office-only (it must always be able to fix things) and keeps its permissions.
+        data: ownerRole
+          ? { name: v.name, description: v.description, dailyReports: v.dailyReports, officeOnly: false }
+          : { name: v.name, description: v.description, scope: v.scope, permissions: cleanPermissions(v.permissions), dailyReports: v.dailyReports, officeOnly: v.officeOnly },
       });
       await tx.accessRoleBranch.deleteMany({ where: { roleId } });
       if (branches.ids.length) await tx.accessRoleBranch.createMany({ data: branches.ids.map((branchId) => ({ roleId, branchId })) });
@@ -185,7 +213,6 @@ export async function deleteRole(roleId: number, moveToRoleId?: number | null): 
     const moved = await prisma.$transaction(async (tx) => {
       const role = await tx.accessRole.findUnique({ where: { id: roleId }, include: { users: { select: { id: true } } } });
       if (!role) throw new GuardError("This role no longer exists.");
-      if (!actor.isSuperAdmin && role.users.some((u) => u.id === actor.id)) throw new GuardError(OWN_ROLE);
       const moveTo = moveToRoleId ? await tx.accessRole.findUnique({ where: { id: moveToRoleId }, include: { branches: { select: { branchId: true } } } }) : null;
       if (moveToRoleId && !moveTo) throw new GuardError("The role to move people to no longer exists.");
       const error = roleDeleteError({ id: role.id, systemKey: role.systemKey, userCount: role.users.length }, moveTo, actor);
@@ -228,18 +255,20 @@ type Tx = Prisma.TransactionClient;
  * Loads the target and applies the guard rails for `op`, inside the transaction that makes the change:
  * the target must be in the actor's team/branches and hold no more access than the actor.
  */
-async function guardedTarget(tx: Tx, actor: SessionUser, userId: number, op: UserOp, newRoleIsSuperAdmin?: boolean) {
+async function guardedTarget(tx: Tx, actor: SessionUser, userId: number, op: UserOp | UserOp[], newRoleIsSuperAdmin?: boolean) {
   const target = await tx.user.findUnique({
     where: { id: userId },
     include: {
       accessRole: { select: { name: true, permissions: true, scope: true, branches: { select: { branchId: true } } } },
-      employee: { select: { id: true, fullName: true } },
+      employee: { select: { id: true, code: true, fullName: true, email: true, phone: true } },
     },
   });
   if (!target) throw new GuardError("This account no longer exists.");
   const activeSuperAdmins = await tx.user.count({ where: { role: "SUPER_ADMIN", isActive: true } });
-  const error = userActionError(actor, { id: target.id, isSuperAdmin: target.role === "SUPER_ADMIN", isActive: target.isActive }, op, { activeSuperAdmins, newRoleIsSuperAdmin });
-  if (error) throw new GuardError(error);
+  for (const o of Array.isArray(op) ? op : [op]) {
+    const error = userActionError(actor, { id: target.id, isSuperAdmin: target.role === "SUPER_ADMIN", isActive: target.isActive }, o, { activeSuperAdmins, newRoleIsSuperAdmin });
+    if (error) throw new GuardError(error);
+  }
   if (!actor.isSuperAdmin) {
     // Team / branch reach: accounts without an employee record are only for people who reach everyone.
     const inReach = target.employee ? await canReachEmployee(actor, target.employee.id) : (await scopeEmployeeIds(actor)) === null;
@@ -428,5 +457,316 @@ export async function resetUserTwoStep(userId: number): Promise<AccessResult> {
     return { ok: true, message: `Two-step sign-in is off for ${name}. Their password alone signs them in now.` };
   } catch (err) {
     return handle(err, "resetUserTwoStep");
+  }
+}
+
+// ---- Edit, create and delete accounts ----------------------------------------------------
+
+const firstIssue = (error: z.ZodError): AccessResult => fail(error.issues[0]!.message, String(error.issues[0]!.path[0] ?? ""));
+
+/** Refuses an email, mobile number or username another account already signs in with. */
+async function assertFreeIds(tx: Tx, ids: { email: string; phone: string; username: string }, exceptUserId?: number) {
+  const or: Prisma.UserWhereInput[] = [];
+  if (ids.email) or.push({ email: ids.email });
+  if (ids.phone) or.push({ phone: ids.phone });
+  if (ids.username) or.push({ username: ids.username });
+  if (!or.length) return;
+  const clash = await tx.user.findFirst({ where: { OR: or, ...(exceptUserId ? { id: { not: exceptUserId } } : {}) }, select: { email: true, phone: true, username: true } });
+  if (!clash) return;
+  const field = ids.email && clash.email === ids.email ? "email" : ids.phone && clash.phone === ids.phone ? "phone" : "username";
+  throw new GuardError(TAKEN[field], field);
+}
+
+/** A role the actor may hand out: inside their branches and no wider than their own access. */
+async function assignableRole(tx: Tx, actor: SessionUser, roleId: number) {
+  const role = await tx.accessRole.findUnique({ where: { id: roleId }, include: { branches: { select: { branchId: true } } } });
+  if (!role) throw new GuardError("This role no longer exists.", "roleId");
+  if (role.systemKey === "SUPER_ADMIN" && !actor.isSuperAdmin) throw new GuardError("Only a Super Admin can give someone the Super Admin role.", "roleId");
+  const branchError = branchAssignError(actor.isSuperAdmin ? null : actor.branchIds, { scope: role.scope, branchIds: role.branches.map((b) => b.branchId) });
+  if (branchError) throw new GuardError(branchError, "roleId");
+  const grant = role.systemKey === "SUPER_ADMIN" ? null : grantError(actor, cleanPermissions(role.permissions), role.scope);
+  if (grant) throw new GuardError(grant, "roleId");
+  return role;
+}
+
+/**
+ * Edits every sign-in field of an account at once: name, email, mobile, username, role and
+ * whether it can sign in. When the account belongs to an employee, their name, email and mobile
+ * on the employee record change too, so both pages agree.
+ */
+export async function updateUserAccount(userId: number, input: UserAccountInput): Promise<AccessResult> {
+  try {
+    const actor = await actionUser("access.manage");
+    id.parse(userId);
+    const parsed = userAccountSchema.safeParse(input);
+    if (!parsed.success) return firstIssue(parsed.error);
+    const v = parsed.data;
+
+    const result = await prisma.$transaction(async (tx) => {
+      const current = await tx.user.findUnique({ where: { id: userId }, select: { accessRoleId: true, role: true, isActive: true } });
+      if (!current) throw new GuardError("This account no longer exists.");
+      // Accounts not yet moved onto an access role use the built-in role for their legacy role.
+      const currentRoleId = current.accessRoleId ?? (await tx.accessRole.findUnique({ where: { systemKey: current.role }, select: { id: true } }))?.id ?? null;
+      const roleChanged = currentRoleId !== v.roleId;
+      const activeChanged = current.isActive !== v.isActive;
+      const role = roleChanged ? await assignableRole(tx, actor, v.roleId) : null;
+
+      const ops: UserOp[] = ["edit", ...(roleChanged ? (["role"] as const) : []), ...(activeChanged ? [v.isActive ? ("enable" as const) : ("disable" as const)] : [])];
+      const { target, roleName } = await guardedTarget(tx, actor, userId, ops, role ? role.systemKey === "SUPER_ADMIN" : undefined);
+      await assertFreeIds(tx, v, userId);
+
+      const before = {
+        name: target.employee?.fullName || target.name,
+        email: target.email ?? "",
+        phone: target.phone ?? "",
+        username: target.username ?? "",
+        role: roleName,
+        isActive: target.isActive,
+      };
+      const next = { name: v.name, email: v.email, phone: v.phone, username: v.username, role: role?.name ?? roleName, isActive: v.isActive };
+      const keys = (Object.keys(next) as (keyof typeof next)[]).filter((k) => before[k] !== next[k]);
+      if (!keys.length) return { name: before.name, changed: false };
+
+      await tx.user.update({
+        where: { id: userId },
+        data: {
+          name: v.name,
+          email: v.email || null,
+          phone: v.phone || null,
+          username: v.username || null,
+          // Turning sign-in off also ends every session; turning it back on doesn't revive them.
+          ...(activeChanged ? (v.isActive ? { isActive: true } : { isActive: false, sessionVersion: { increment: 1 } }) : {}),
+        },
+      });
+      if (role) await assignAccessRole(tx, userId, role.id);
+      const employeeSynced = !!target.employee && (["name", "email", "phone"] as const).some((k) => keys.includes(k));
+      if (employeeSynced) {
+        await tx.employee.update({ where: { id: target.employee!.id }, data: { fullName: v.name, email: v.email || null, phone: v.phone || null } });
+      }
+      await writeAudit(
+        {
+          actorId: actor.id,
+          action: "USER_UPDATE",
+          entity: "User",
+          entityId: userId,
+          before: Object.fromEntries(keys.map((k) => [k, before[k]])),
+          after: { ...Object.fromEntries(keys.map((k) => [k, next[k]])), ...(employeeSynced && { employeeRecord: target.employee!.code }) },
+        },
+        tx,
+      );
+      return { name: v.name, changed: true };
+    });
+    revalidate(userId);
+    if (result.changed) revalidatePath("/employees");
+    return { ok: true, id: userId, message: result.changed ? `${result.name}'s account is saved` : "No changes to save" };
+  } catch (err) {
+    return handle(err, "updateUserAccount");
+  }
+}
+
+/**
+ * A sign-in account without an employee record (an owner, an accountant, an auditor). Gets a
+ * temporary password, shown once; they choose their own at first sign-in.
+ */
+export async function createLoginUser(input: NewUserInput): Promise<AccessResult> {
+  try {
+    const actor = await actionUser("access.manage");
+    const parsed = loginIdsSchema.safeParse(input);
+    if (!parsed.success) return firstIssue(parsed.error);
+    const v = parsed.data;
+    // Accounts without an employee record are only for people who reach everyone (same rule as the list).
+    if (!actor.isSuperAdmin && (await scopeEmployeeIds(actor)) !== null) return fail("Only people who reach everyone can create accounts without an employee record.");
+    const password = tempPassword();
+    const passwordHash = await hashPassword(password);
+
+    const user = await prisma.$transaction(async (tx) => {
+      const role = await assignableRole(tx, actor, v.roleId);
+      await assertFreeIds(tx, v);
+      const created = await tx.user.create({
+        data: { name: v.name, email: v.email || null, phone: v.phone || null, username: v.username || null, passwordHash, mustChangePassword: true, role: "EMPLOYEE" },
+      });
+      await assignAccessRole(tx, created.id, role.id);
+      await writeAudit(
+        { actorId: actor.id, action: "USER_CREATE", entity: "User", entityId: created.id, after: { name: v.name, email: v.email, phone: v.phone, username: v.username, role: role.name, employeeRecord: "none" } },
+        tx,
+      );
+      return created;
+    });
+    revalidate();
+    return { ok: true, id: user.id, message: `${v.name} can now sign in`, tempPassword: password };
+  } catch (err) {
+    return handle(err, "createLoginUser");
+  }
+}
+
+/**
+ * Deletes a sign-in account for good. An employee linked to it keeps their record and attendance
+ * (they just can't sign in until HR gives them a new login). What pointed at the account:
+ * - audit log entries they made, approvals, entered requests, reviewed reports: kept, without the link
+ * - imports and announcements they made (must have an owner): moved to the admin deleting it, or
+ *   to another active Super Admin when an admin deletes their own account
+ * - notifications, reset links, phones and live signals: deleted with it
+ */
+export async function deleteUser(userId: number): Promise<AccessResult> {
+  try {
+    const actor = await actionUser("access.manage");
+    id.parse(userId);
+    const name = await prisma.$transaction(
+      async (tx) => {
+        const { target, name, roleName } = await guardedTarget(tx, actor, userId, "delete");
+        const self = userId === actor.id;
+        // Deleting your own account: what must keep an owner goes to another active Super Admin.
+        const heirId = self
+          ? (await tx.user.findFirst({ where: { role: "SUPER_ADMIN", isActive: true, id: { not: userId } }, orderBy: { id: "asc" }, select: { id: true } }))?.id
+          : actor.id;
+        if (!heirId) throw new GuardError("There's no other active Super Admin to take over your imports and announcements. Make someone a Super Admin first.");
+        const audits = await tx.auditLog.updateMany({ where: { actorId: userId }, data: { actorId: null } });
+        const approved = await tx.attendanceRequest.updateMany({ where: { approverId: userId }, data: { approverId: null } });
+        const firstApproved = await tx.attendanceRequest.updateMany({ where: { firstApproverId: userId }, data: { firstApproverId: null } });
+        const entered = await tx.attendanceRequest.updateMany({ where: { enteredById: userId }, data: { enteredById: null } });
+        const reviewed = await tx.dailyReport.updateMany({ where: { reviewedById: userId }, data: { reviewedById: null } });
+        const imports = await tx.importBatch.updateMany({ where: { createdById: userId }, data: { createdById: heirId } });
+        const announcements = await tx.announcement.updateMany({ where: { createdById: userId }, data: { createdById: heirId } });
+        if (target.employee) await tx.employee.update({ where: { id: target.employee.id }, data: { userId: null } });
+        await tx.notification.deleteMany({ where: { userId } });
+        await tx.passwordResetToken.deleteMany({ where: { userId } });
+        const phones = await tx.mobileDevice.deleteMany({ where: { userId } });
+        await tx.liveEvent.deleteMany({ where: { userId } });
+        await tx.user.delete({ where: { id: userId } });
+        await writeAudit(
+          {
+            // The account is gone, so a self-deletion is logged without an actor (the reason says who).
+            actorId: self ? null : actor.id,
+            action: "USER_DELETE",
+            entity: "User",
+            entityId: userId,
+            before: { name, email: target.email, phone: target.phone, username: target.username, role: roleName, employeeRecord: target.employee?.code ?? "none" },
+            after: {
+              auditEntriesUnlinked: audits.count,
+              approvalsUnlinked: approved.count + firstApproved.count,
+              enteredRequestsUnlinked: entered.count,
+              reviewedReportsUnlinked: reviewed.count,
+              importsMovedTo: imports.count ? heirId : undefined,
+              importsMoved: imports.count,
+              announcementsMoved: announcements.count,
+              phonesRemoved: phones.count,
+            },
+            reason: self ? `${name} deleted their own account` : undefined,
+          },
+          tx,
+        );
+        return name;
+      },
+      { timeout: 60_000 },
+    );
+    revalidate();
+    revalidatePath("/employees");
+    return { ok: true, message: `${name}'s sign-in account is deleted` };
+  } catch (err) {
+    return handle(err, "deleteUser");
+  }
+}
+
+/**
+ * One phone of an account. "remove" signs that phone out of the app and frees the one-phone slot
+ * (the record stays, marked as removed); "delete" also erases the record.
+ */
+export async function removeUserDevice(userId: number, deviceId: number, mode: "remove" | "delete"): Promise<AccessResult> {
+  try {
+    const actor = await actionUser("access.manage");
+    id.parse(userId);
+    id.parse(deviceId);
+    z.enum(["remove", "delete"]).parse(mode);
+    const result = await prisma.$transaction(async (tx) => {
+      const { name } = await guardedTarget(tx, actor, userId, "phone");
+      const device = await tx.mobileDevice.findFirst({ where: { id: deviceId, userId }, select: { id: true, name: true, revokedAt: true, revokedReason: true } });
+      if (!device) throw new GuardError("This phone is no longer on the account.");
+      if (mode === "remove") {
+        if (device.revokedAt) return { name, phone: device.name, already: true };
+        await tx.mobileDevice.update({ where: { id: deviceId }, data: { revokedAt: new Date(), revokedReason: "reset-by-hr", pushToken: null } });
+      } else {
+        await tx.mobileDevice.delete({ where: { id: deviceId } });
+      }
+      await writeAudit(
+        {
+          actorId: actor.id,
+          action: mode === "remove" ? "MOBILE_DEVICE_REMOVE" : "MOBILE_DEVICE_DELETE",
+          entity: "User",
+          entityId: userId,
+          before: { phone: device.name, removed: !!device.revokedAt },
+          after: mode === "remove" ? { phone: device.name, removed: true } : { phone: null },
+        },
+        tx,
+      );
+      return { name, phone: device.name, already: false };
+    });
+    revalidate(userId);
+    if (result.already) return { ok: true, message: `${result.phone} was already removed` };
+    return { ok: true, message: mode === "remove" ? `${result.phone} is signed out of the app. ${result.name} can sign in on another phone.` : `${result.phone} is deleted from ${result.name}'s phones` };
+  } catch (err) {
+    return handle(err, "removeUserDevice");
+  }
+}
+
+// ---- My profile (anyone, their own account) ------------------------------------------------
+
+export type MyProfile = { id: number; name: string; email: string; phone: string; username: string; employeeCode: string | null; canManageAccess: boolean };
+
+/** The signed-in person's own name and sign-in details, for the "My profile" sheet. */
+export async function getMyProfile(): Promise<MyProfile | null> {
+  const actor = await actionUser().catch(() => null);
+  if (!actor) return null;
+  const u = await prisma.user.findUnique({ where: { id: actor.id }, include: { employee: { select: { fullName: true, code: true, deletedAt: true } } } });
+  if (!u) return null;
+  const employee = u.employee && !u.employee.deletedAt ? u.employee : null;
+  return {
+    id: u.id,
+    name: employee?.fullName || u.name,
+    email: u.email ?? "",
+    phone: u.phone ?? "",
+    username: u.username ?? "",
+    employeeCode: employee?.code ?? null,
+    canManageAccess: actor.isSuperAdmin || actor.permissions.includes("access.manage"),
+  };
+}
+
+/**
+ * Anyone may change their own name, email, mobile number and username (role and on/off stay with
+ * Access & roles). With an employee record, the record's name, email and mobile change too.
+ */
+export async function updateMyProfile(input: MyProfileInput): Promise<AccessResult> {
+  try {
+    const actor = await actionUser();
+    const parsed = myProfileSchema.safeParse(input);
+    if (!parsed.success) return firstIssue(parsed.error);
+    const v = parsed.data;
+    const changed = await prisma.$transaction(async (tx) => {
+      const u = await tx.user.findUnique({ where: { id: actor.id }, include: { employee: { select: { id: true, code: true, fullName: true } } } });
+      if (!u) throw new GuardError("Your account no longer exists.");
+      await assertFreeIds(tx, v, u.id);
+      const before = { name: u.employee?.fullName || u.name, email: u.email ?? "", phone: u.phone ?? "", username: u.username ?? "" };
+      const keys = (Object.keys(before) as (keyof typeof before)[]).filter((k) => before[k] !== v[k]);
+      if (!keys.length) return false;
+      await tx.user.update({ where: { id: u.id }, data: { name: v.name, email: v.email || null, phone: v.phone || null, username: v.username || null } });
+      const employeeSynced = !!u.employee && (["name", "email", "phone"] as const).some((k) => keys.includes(k));
+      if (employeeSynced) await tx.employee.update({ where: { id: u.employee!.id }, data: { fullName: v.name, email: v.email || null, phone: v.phone || null } });
+      await writeAudit(
+        {
+          actorId: actor.id,
+          action: "USER_UPDATE",
+          entity: "User",
+          entityId: u.id,
+          before: Object.fromEntries(keys.map((k) => [k, before[k]])),
+          after: { ...Object.fromEntries(keys.map((k) => [k, v[k]])), ...(employeeSynced && { employeeRecord: u.employee!.code }) },
+          reason: "Changed in My profile",
+        },
+        tx,
+      );
+      return true;
+    });
+    revalidatePath("/", "layout");
+    return { ok: true, message: changed ? "Your profile is saved" : "No changes to save" };
+  } catch (err) {
+    return handle(err, "updateMyProfile");
   }
 }

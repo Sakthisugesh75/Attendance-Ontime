@@ -78,7 +78,7 @@ export function RolesView({
       ) : (
         <ul className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {roles.map((r) => {
-            const readOnly = r.systemKey === "SUPER_ADMIN";
+            const readOnly = r.systemKey === "SUPER_ADMIN" && !actor.isSuperAdmin;
             return (
               <li key={r.id} className="flex flex-col rounded-xl bg-surface shadow-card" data-testid="role-card">
                 <div className="flex items-start gap-3 p-4 pb-3">
@@ -95,7 +95,7 @@ export function RolesView({
                         <MoreHorizontal />
                       </Button>
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-48">
+                    <DropdownMenuContent align="end" className="w-60">
                       <DropdownMenuItem onSelect={() => open(r)}>
                         <Pencil /> {readOnly ? "View permissions" : "Edit role"}
                       </DropdownMenuItem>
@@ -104,14 +104,11 @@ export function RolesView({
                           <Users /> See people
                         </Link>
                       </DropdownMenuItem>
-                      {!r.systemKey && (
-                        <>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem variant="destructive" onSelect={() => setDeleting(r)}>
-                            <Trash2 /> Delete role
-                          </DropdownMenuItem>
-                        </>
-                      )}
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem variant="destructive" disabled={!!r.systemKey} onSelect={() => setDeleting(r)}>
+                        <Trash2 /> Delete role
+                      </DropdownMenuItem>
+                      {r.systemKey && <p className="px-2 py-1.5 text-caption text-ink-3">Built-in roles can&apos;t be deleted: the app depends on them. You can rename them instead.</p>}
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </div>

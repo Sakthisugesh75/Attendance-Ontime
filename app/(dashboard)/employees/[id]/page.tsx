@@ -9,8 +9,12 @@ import { EmployeeStatusBadge } from "@/components/employees/employee-status";
 import { Button } from "@/components/ui/button";
 import type { CalendarDay } from "@/lib/attendance/dashboard";
 import { monthView } from "@/lib/attendance/service";
+import { LeaveBalances } from "@/components/employees/leave-balances";
 import { employeeFormOptions, getEmployee, recentPunches } from "@/lib/employees";
 import { assetsHeldBy } from "@/lib/assets";
+import { prisma } from "@/lib/prisma";
+import { getBalances } from "@/lib/requests";
+import { getRemovedEmployee } from "./removed";
 import { canReachEmployee, hasPermission, requirePermission, scopeEmployeeIds } from "@/lib/session";
 import { formatDate, formatDuration, formatTime, istDate, monthDates, WEEKDAYS, weekdayOf } from "@/lib/time";
 
@@ -22,7 +26,7 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
   return { title: e?.fullName ?? "Employee" };
 }
 
-export default async function EmployeePage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ edit?: string }> }) {
+export default async function EmployeePage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ edit?: string; year?: string }> }) {
   const user = await requirePermission("employees.view");
   const id = Number((await params).id);
   if (!Number.isInteger(id) || id <= 0) notFound();
@@ -30,13 +34,26 @@ export default async function EmployeePage({ params, searchParams }: { params: P
   if (!(await canReachEmployee(user, id))) redirect("/dashboard");
   const reach = await scopeEmployeeIds(user);
   const canManage = hasPermission(user, "employees.manage");
-  const employee = await getEmployee(id);
+  // Removed people open too for those who may correct them (whole-company reach, as for restoring).
+  const employee = (await getEmployee(id)) ?? (canManage && reach === null ? await getRemovedEmployee(id) : null);
   if (!employee) notFound();
-  const { edit } = await searchParams;
+  const removedOn = "removedOn" in employee ? (employee as { removedOn: string }).removedOn : null;
+  const { edit, year: yearParam } = await searchParams;
 
   const today = istDate();
   const month = today.slice(0, 7);
-  const [options, days, punches, assets] = await Promise.all([employeeFormOptions(id, reach), monthView(id, monthDates(month)), recentPunches(id), assetsHeldBy(id)]);
+  const thisYear = Number(today.slice(0, 4));
+  const balanceYear = /^\d{4}$/.test(yearParam ?? "") && Math.abs(Number(yearParam) - thisYear) <= 10 ? Number(yearParam) : thisYear;
+  const canAdjust = hasPermission(user, "settings.manage");
+  const showBalances = canAdjust || hasPermission(user, "requests.approve");
+  const [options, days, punches, assets, balances, account] = await Promise.all([
+    employeeFormOptions(id, reach),
+    monthView(id, monthDates(month)),
+    recentPunches(id),
+    assetsHeldBy(id),
+    showBalances ? getBalances(id, balanceYear) : [],
+    employee.user ? prisma.user.findUnique({ where: { id: employee.user.id }, select: { username: true } }) : null,
+  ]);
   const calendar: CalendarDay[] = days.map((v) => ({
     date: v.date,
     status: v.status,
@@ -75,12 +92,15 @@ export default async function EmployeePage({ params, searchParams }: { params: P
       <section className="flex flex-col gap-4 rounded-xl bg-surface shadow-card p-4 sm:flex-row sm:items-center sm:gap-5 sm:p-6">
         <div className="relative w-fit">
           <EmployeeAvatar name={employee.fullName} photo={employee.photo} className="size-16" large />
-          {canManage && <PhotoButton id={employee.id} />}
+          {canManage && !removedOn && <PhotoButton id={employee.id} />}
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-[22px] leading-7 font-semibold tracking-[-0.01em] text-ink sm:text-title-1">{employee.fullName}</h2>
             <EmployeeStatusBadge status={employee.status} />
+            {removedOn && (
+              <span className="inline-flex h-[22px] items-center rounded-full bg-sunken px-2 text-caption font-semibold text-ink-2 tabular-nums">Removed {formatDate(removedOn)}</span>
+            )}
           </div>
           <p className="mt-1 text-body text-ink-2">
             <span className="tabular-nums [font-feature-settings:'zero']">{employee.code}</span>
@@ -88,7 +108,7 @@ export default async function EmployeePage({ params, searchParams }: { params: P
             {employee.department && ` · ${employee.department}`}
           </p>
         </div>
-        {hasPermission(user, "requests.approve") && id !== user.employeeId && (
+        {hasPermission(user, "requests.approve") && id !== user.employeeId && !removedOn && (
           <Button variant="outline" asChild className="h-11 w-full sm:h-10 sm:w-fit">
             <Link href={`/requests?record=${id}`}>
               <ClipboardPen /> Record leave / permission
@@ -105,7 +125,8 @@ export default async function EmployeePage({ params, searchParams }: { params: P
                 ? user.isSuperAdmin
                 : employee.user?.accessRole?.systemKey === "EMPLOYEE" || (!employee.user?.accessRole && employee.user?.role === "EMPLOYEE") || hasPermission(user, "access.manage")
             }
-            isSelf={employee.user?.id === user.id}
+            username={account?.username ?? null}
+            removed={!!removedOn}
             openEdit={edit === "1"}
           />
         )}
@@ -246,6 +267,16 @@ export default async function EmployeePage({ params, searchParams }: { params: P
 
         <div className="min-w-0 space-y-6">
           <MonthCalendar month={month} days={calendar} />
+
+          {showBalances && (
+            <LeaveBalances
+              employeeId={employee.id}
+              name={employee.fullName}
+              year={balanceYear}
+              canAdjust={canAdjust}
+              rows={balances.map((b) => ({ leaveTypeId: b.leaveTypeId, code: b.code, name: b.name, isPaid: b.isPaid, allotted: b.allotted, carriedForward: b.carriedForward, used: b.used, pending: b.pending, available: b.available }))}
+            />
+          )}
 
           <section className="overflow-hidden rounded-xl bg-surface shadow-card">
             <div className="flex items-center justify-between border-b border-line px-4 py-3 sm:px-5">

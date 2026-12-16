@@ -1,20 +1,30 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Camera, CircleAlert, CircleCheck, History, Loader2, Lock, MapPin, Pencil } from "lucide-react";
+import { Camera, CircleAlert, CircleCheck, History, Loader2, Lock, MapPin, Pencil, Trash2, TreePalm } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, useTransition } from "react";
 import { Controller, useForm, type FieldPath } from "react-hook-form";
 import { toast } from "sonner";
 import { StatusChip } from "@/components/attendance/status-chip";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
-import { getMusterDay, saveMusterDay, type DayDetail } from "@/lib/actions/muster";
+import { deleteMusterDay, getMusterDay, saveMusterDay, type DayDetail } from "@/lib/actions/muster";
 import { STATUS_META } from "@/lib/status";
 import { formatClock, formatDate, formatDuration, formatHhmm, WEEKDAYS, weekdayOf } from "@/lib/time";
 import { cn } from "@/lib/utils";
@@ -29,7 +39,9 @@ const FLAG_LABEL: Record<string, string> = {
   PERMISSION_USED: "Permission used",
 };
 const SOURCE_LABEL: Record<string, string> = { WEB: "Punched in the app", IMPORT: "Excel import", MANUAL: "Edited by HR", ARRIVAL: "Arrival notification" };
-const ACTION_LABEL: Record<string, string> = { CREATE: "Created", UPDATE: "Edited", BULK_MARK: "Bulk marked", IMPORT: "Imported", UNDO_IMPORT: "Import undone" };
+const ACTION_LABEL: Record<string, string> = { CREATE: "Created", UPDATE: "Edited", BULK_MARK: "Bulk marked", IMPORT: "Imported", UNDO_IMPORT: "Import undone", DELETE: "Day deleted" };
+/** Select value for "no branch" (Radix selects can't use an empty value). */
+const NO_BRANCH = "none";
 const REQUEST_LABEL: Record<string, string> = { LEAVE: "Leave", WFH: "Work from home", PERMISSION: "Permission", ON_DUTY: "On duty", REGULARIZATION: "Regularization" };
 
 function defaults(day: DayDetail): MusterEditInput {
@@ -42,6 +54,10 @@ function defaults(day: DayDetail): MusterEditInput {
     leaveTypeId: null,
     leaveHalf: "NONE",
     remarks: day.record?.remarks ?? "",
+    punchInBranchId: day.record?.punchInBranchId ?? null,
+    punchOutBranchId: day.record?.punchOutBranchId ?? null,
+    clearLocation: false,
+    clearSelfies: false,
     reason: "",
   };
 }
@@ -227,17 +243,28 @@ function DayBody({ day, onSaved, refreshing }: { day: DayDetail; onSaved: () => 
             Correct this day
           </h3>
           {!day.editBlock && !editing && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                setSaved(null);
-                setEditing(true);
-              }}
-            >
-              <Pencil /> Edit
-            </Button>
+            <span className="flex flex-wrap justify-end gap-2">
+              {r && (
+                <DeleteDayButton
+                  day={day}
+                  onDeleted={(message) => {
+                    setSaved(message);
+                    onSaved();
+                  }}
+                />
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setSaved(null);
+                  setEditing(true);
+                }}
+              >
+                <Pencil /> Edit
+              </Button>
+            </span>
           )}
         </div>
         {day.editBlock ? (
@@ -331,6 +358,72 @@ function CurrentSettings({ day, saved }: { day: DayDetail; saved: string | null 
   );
 }
 
+/** Deletes the stored record for the day after a confirmation; the day is then worked out again. */
+function DeleteDayButton({ day, onDeleted }: { day: DayDetail; onDeleted: (message: string) => void }) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState("");
+  const [pending, start] = useTransition();
+
+  const run = () =>
+    start(async () => {
+      setError("");
+      const res = await deleteMusterDay({ employeeId: day.employee.id, date: day.date, reason: reason.trim() || undefined });
+      if (!res.ok) return setError(res.error);
+      toast.success(res.message);
+      setOpen(false);
+      setReason("");
+      router.refresh();
+      onDeleted(res.message);
+    });
+
+  return (
+    <>
+      <Button type="button" variant="ghost" size="sm" className="text-danger" onClick={() => setOpen(true)}>
+        <Trash2 /> Delete day
+      </Button>
+      <AlertDialog
+        open={open}
+        onOpenChange={(o) => {
+          if (pending) return;
+          setOpen(o);
+          if (!o) setError("");
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle className="text-title-3 text-ink">Delete this day for {day.employee.name}?</AlertDialogTitle>
+            <AlertDialogDescription className="text-body text-ink-2">
+              The punches, any status set by hand, remarks, locations and selfies for {formatDate(day.date)} are removed. The day is then worked out again as if nobody had punched, so a
+              working day shows as absent. Approved requests are not touched.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="space-y-1.5">
+            <Label htmlFor="delete-day-reason">
+              Reason <span className="font-normal text-ink-3">(optional)</span>
+            </Label>
+            <Textarea id="delete-day-reason" rows={2} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Punched on the wrong person's phone" />
+          </div>
+          {error && (
+            <p role="alert" className="flex items-start gap-2 rounded-md bg-danger-subtle px-3 py-2.5 text-body text-danger">
+              <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
+              {error}
+            </p>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={pending}>Cancel</AlertDialogCancel>
+            <Button variant="destructive" onClick={run} disabled={pending} aria-busy={pending || undefined}>
+              {pending && <Loader2 className="animate-spin" />}
+              Delete day
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  );
+}
+
 function EditForm({ day, onSaved, onCancel }: { day: DayDetail; onSaved: (message: string) => void; onCancel: () => void }) {
   const router = useRouter();
   const [pending, start] = useTransition();
@@ -338,7 +431,11 @@ function EditForm({ day, onSaved, onCancel }: { day: DayDetail; onSaved: (messag
   const form = useForm<MusterEditInput>({ resolver: zodResolver(musterEditSchema), defaultValues: defaults(day) });
   const { register, control, formState, watch } = form;
   const errors = formState.errors;
-  const onLeave = watch("status") === "LEAVE";
+  const status = watch("status");
+  const onLeave = status === "LEAVE";
+  const overLeave = day.onLeave && status !== "AUTO" && status !== "LEAVE";
+  const hasLocation = !!(day.record?.inLocation || day.record?.outLocation);
+  const hasSelfie = !!(day.record?.inSelfie || day.record?.outSelfie);
 
   useEffect(() => {
     form.reset(defaults(day));
@@ -382,6 +479,52 @@ function EditForm({ day, onSaved, onCancel }: { day: DayDetail; onSaved: (messag
           {err(errors.punchOut?.message)}
         </div>
       </div>
+      {day.branches.length > 0 && (
+        <div className="grid grid-cols-2 gap-3">
+          {(["punchInBranchId", "punchOutBranchId"] as const).map((name) => (
+            <div key={name} className="space-y-1.5">
+              <Label htmlFor={name}>{name === "punchInBranchId" ? "Punch-in branch" : "Punch-out branch"}</Label>
+              <Controller
+                control={control}
+                name={name}
+                render={({ field }) => (
+                  <Select value={field.value ? String(field.value) : NO_BRANCH} onValueChange={(v) => field.onChange(v === NO_BRANCH ? null : Number(v))}>
+                    <SelectTrigger id={name} className="w-full" aria-invalid={!!errors[name]}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={NO_BRANCH}>No branch (home or on duty)</SelectItem>
+                      {day.branches.map((b) => (
+                        <SelectItem key={b.id} value={String(b.id)}>
+                          {b.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              />
+              {err(errors[name]?.message)}
+            </div>
+          ))}
+        </div>
+      )}
+      {(hasLocation || hasSelfie) && (
+        <div className="space-y-1 rounded-lg border border-line p-3">
+          {hasLocation && (
+            <label className="flex min-h-11 cursor-pointer items-center gap-2.5 text-body text-ink md:min-h-9">
+              <Controller control={control} name="clearLocation" render={({ field }) => <Checkbox checked={!!field.value} onCheckedChange={(v) => field.onChange(v === true)} />} />
+              Clear the punch locations
+            </label>
+          )}
+          {hasSelfie && (
+            <label className="flex min-h-11 cursor-pointer items-center gap-2.5 text-body text-ink md:min-h-9">
+              <Controller control={control} name="clearSelfies" render={({ field }) => <Checkbox checked={!!field.value} onCheckedChange={(v) => field.onChange(v === true)} />} />
+              Delete the punch selfies
+            </label>
+          )}
+          <p className="text-caption text-ink-3">For details captured by mistake. They can&apos;t be brought back.</p>
+        </div>
+      )}
       <div className="space-y-1.5">
         <Label htmlFor="status">Status</Label>
         <Controller
@@ -403,6 +546,12 @@ function EditForm({ day, onSaved, onCancel }: { day: DayDetail; onSaved: (messag
             </Select>
           )}
         />
+        {overLeave && (
+          <p className="flex items-start gap-1.5 text-caption text-ink-2">
+            <TreePalm aria-hidden className="mt-0.5 size-3.5 shrink-0 text-st-leave" />
+            An approved leave covers this day. The status you pick wins, but the leave stays on record and in the balance; cancel it under Requests to give the day back.
+          </p>
+        )}
       </div>
       {onLeave && (
         <div className="grid gap-3 rounded-lg bg-sunken p-3 sm:grid-cols-[1fr_9rem]">

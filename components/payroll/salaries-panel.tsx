@@ -8,6 +8,7 @@ import { EmptyState } from "@/components/layout/page-header";
 import * as T from "@/components/reports/table-styles";
 import { DrawerContent, drawerBody, drawerDescription, drawerFooter, drawerHeader, drawerTitle } from "@/components/requests/drawer";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Sheet, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -224,10 +225,44 @@ function Figures({ gross, deductions, net }: { gross: number; deductions: number
 
 function SalaryHistory({ data, components, settings, rules, onChange, onChanged }: { data: EmployeePay; components: CalcComponent[]; settings: CalcSettings; rules: StatutoryRules; onChange: () => void; onChanged: () => void }) {
   const [pending, start] = useTransition();
+  const [removing, setRemoving] = useState<EmployeePay["structures"][number] | null>(null);
   const today = istDate();
   const current = data.structures.find((s) => s.effectiveFrom <= today) ?? null;
+  const remove = (id: number) =>
+    start(async () => {
+      const res = await deleteSalary(id);
+      if (!res.ok) return void toast.error(res.error);
+      toast.success(res.message);
+      setRemoving(null);
+      onChanged();
+    });
   return (
     <div className="space-y-5">
+      <Dialog open={!!removing} onOpenChange={(o) => !o && !pending && setRemoving(null)}>
+        <DialogContent className="sm:max-w-[440px]">
+          {removing && (
+            <>
+              <DialogHeader>
+                <DialogTitle className="text-title-3 text-ink">Remove the salary from {formatDate(removing.effectiveFrom)}?</DialogTitle>
+                <DialogDescription className="text-body text-ink-2">
+                  {removing.locked
+                    ? "Locked payslips were worked out from this salary. They stay as they are, but the history will no longer explain them, and months calculated again use the salary before it."
+                    : "Months calculated after this use the salary before it."}
+                </DialogDescription>
+              </DialogHeader>
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setRemoving(null)} disabled={pending}>
+                  Cancel
+                </Button>
+                <Button variant="destructive" onClick={() => remove(removing.id)} disabled={pending} aria-busy={pending || undefined}>
+                  {pending && <Loader2 className="animate-spin" />}
+                  Remove salary
+                </Button>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
       {current ? (
         <section className="space-y-3">
           <div className="flex items-baseline justify-between gap-3">
@@ -266,21 +301,7 @@ function SalaryHistory({ data, components, settings, rules, onChange, onChanged 
                     {s.by && <p className="mt-1 text-caption text-ink-3">Set by {s.by}</p>}
                   </div>
                   {s.removable && (
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      className="text-danger"
-                      aria-label={`Remove the salary from ${formatDate(s.effectiveFrom)}`}
-                      disabled={pending}
-                      onClick={() =>
-                        start(async () => {
-                          const res = await deleteSalary(s.id);
-                          if (!res.ok) return void toast.error(res.error);
-                          toast.success(res.message);
-                          onChanged();
-                        })
-                      }
-                    >
+                    <Button variant="ghost" size="icon-sm" className="text-danger" aria-label={`Remove the salary from ${formatDate(s.effectiveFrom)}`} disabled={pending} onClick={() => setRemoving(s)}>
                       <Trash2 />
                     </Button>
                   )}

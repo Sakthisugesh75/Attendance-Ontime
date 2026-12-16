@@ -13,6 +13,19 @@ export function completedYears(from: string, to: string): number {
   return to.slice(5) < from.slice(5) ? years - 1 : years;
 }
 
+/**
+ * A sign-in name. The sign-in box reads anything with "@" as an email and anything made only of
+ * digits, spaces, "+" and "-" as a phone (lib/credentials.ts identifierWhere), so a username needs
+ * a letter and no "@". Stored in lower case.
+ */
+export const usernameSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .refine((v) => v === "" || (v.length >= 3 && v.length <= 50), "Use 3 to 50 characters")
+  .refine((v) => v === "" || /^[a-z0-9._-]+$/.test(v), "Use letters, digits, dots, dashes or underscores (no spaces or @)")
+  .refine((v) => v === "" || /[a-z]/.test(v), "Include at least one letter, so it isn't read as a phone number");
+
 export const MIN_AGE = 14;
 export const MAX_AGE = 100;
 
@@ -51,6 +64,15 @@ export const employeeSchema = z
       /** Access role for the sign-in (null = the built-in Employee role). */
       accessRoleId: z.number().int().positive().nullable(),
     }),
+    /** Employee code ("" on create = the next free code; on edit it can be changed, must stay unique). */
+    code: z
+      .string()
+      .trim()
+      .max(20, "At most 20 characters")
+      .regex(/^[A-Za-z0-9._/-]*$/, "Use letters, digits, dots, dashes, slashes or underscores")
+      .default(""),
+    /** Optional sign-in name; empty = none. */
+    username: usernameSchema.default(""),
   })
   .superRefine((v, ctx) => {
     if (v.dateOfBirth) {
@@ -63,7 +85,7 @@ export const employeeSchema = z
     if (v.exitDate && v.exitDate < v.joiningDate) ctx.addIssue({ code: "custom", path: ["exitDate"], message: "Exit date can't be before the joining date" });
     if (v.status === "EXITED" && !v.exitDate) ctx.addIssue({ code: "custom", path: ["exitDate"], message: "Set the exit date for an exited employee" });
     if (v.status === "ON_NOTICE" && !v.exitDate) ctx.addIssue({ code: "custom", path: ["exitDate"], message: "Set the last working day for someone on notice" });
-    if (v.login.enabled && !v.email && !v.phone) ctx.addIssue({ code: "custom", path: ["email"], message: "Add an email or phone so they can sign in" });
+    if (v.login.enabled && !v.email && !v.phone && !v.username) ctx.addIssue({ code: "custom", path: ["email"], message: "Add an email, phone or username so they can sign in" });
   });
 
 export type EmployeeInput = z.input<typeof employeeSchema>;

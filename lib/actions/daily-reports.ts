@@ -9,8 +9,8 @@ import { prisma } from "@/lib/prisma";
 import { actionUser, canReachEmployee, Forbidden, scopeEmployeeIds } from "@/lib/session";
 import { addDays, dbToYmd, formatDate, istDate, ymdToDb } from "@/lib/time";
 import { formForEmployee } from "@/lib/report-forms";
-import { checkReportContent, checkReportDate, keepSections, MAX_BACK_DAYS, reportSchema, reviewSchema, totalHours } from "@/lib/validations/daily-reports";
-import { checkAnswers } from "@/lib/validations/report-forms";
+import { adminReportSchema, checkReportContent, checkReportDate, keepSections, MAX_BACK_DAYS, reportActionSchema, reportSchema, reviewSchema, totalHours } from "@/lib/validations/daily-reports";
+import { checkAnswers, parseAnswers } from "@/lib/validations/report-forms";
 
 export type ReportResult = { ok: true; id: number; message: string } | { ok: false; error: string; field?: string };
 export type SimpleResult = { ok: true; message: string } | { ok: false; error: string };
@@ -123,6 +123,136 @@ export async function reviewDailyReport(input: unknown): Promise<SimpleResult> {
     if (err instanceof Forbidden) return fail(err.message);
     console.error("reviewDailyReport failed", err);
     return fail("Could not save the review. Try again.");
+  }
+}
+
+// ---- Reviewer: reopen, edit for the employee, delete --------------------------
+
+/** A report the reviewer may manage: in reach, and not their own (Super Admins excepted). */
+async function managedReport(id: number) {
+  const actor = await actionUser("dailyreports.review");
+  const r = await prisma.dailyReport.findUnique({ where: { id }, include: { employee: { select: { userId: true, fullName: true } } } });
+  if (!r || !(await canReachEmployee(actor, r.employeeId))) throw new Forbidden("That report isn't in your reach.");
+  if (r.employee.userId === actor.id && !actor.isSuperAdmin) throw new Forbidden("This is your own report. Someone else has to change it.");
+  return { actor, r };
+}
+
+/** The stored content of a report, for the audit log. */
+const contentOf = (r: { date: Date; tasks: Prisma.JsonValue; summary: string; tomorrowPlan: string; blockers: string; answers: Prisma.JsonValue; reviewedAt: Date | null; reviewComment: string | null }) => ({
+  date: dbToYmd(r.date),
+  tasks: r.tasks,
+  summary: r.summary,
+  tomorrowPlan: r.tomorrowPlan,
+  blockers: r.blockers,
+  answers: r.answers,
+  reviewed: !!r.reviewedAt,
+  reviewComment: r.reviewComment,
+});
+
+/** Takes the review off a report, so it waits for review again and the employee can change it (within the usual days). */
+export async function reopenDailyReport(input: unknown): Promise<SimpleResult> {
+  try {
+    const parsed = reportActionSchema.safeParse(input);
+    if (!parsed.success) return fail(parsed.error.issues[0]!.message);
+    const { actor, r } = await managedReport(parsed.data.id);
+    if (!r.reviewedAt) return fail("This report isn't reviewed yet.");
+    await prisma.$transaction(async (tx) => {
+      await tx.dailyReport.update({ where: { id: r.id }, data: { reviewedById: null, reviewedAt: null, reviewComment: null } });
+      await writeAudit(
+        { actorId: actor.id, action: "REOPEN", entity: "DailyReport", entityId: r.id, before: { employee: r.employee.fullName, date: dbToYmd(r.date), reviewedById: r.reviewedById, reviewedAt: r.reviewedAt, reviewComment: r.reviewComment }, after: { reviewed: false }, reason: parsed.data.reason || null },
+        tx,
+      );
+    });
+    if (r.employee.userId && r.employee.userId !== actor.id) {
+      const day = dbToYmd(r.date);
+      const editable = !checkReportDate(day, istDate());
+      await notifyUsers([r.employee.userId], {
+        title: `Your daily report for ${formatDate(day)} was reopened`,
+        body: editable ? `${actor.name} reopened it. You can change it and send it again.` : `${actor.name} reopened it for another look.`,
+        link: `/daily-reports?view=mine&date=${day}`,
+      }).catch((e) => console.error("notify failed", e));
+    }
+    revalidate();
+    return { ok: true, message: "Report reopened. It's waiting for review again." };
+  } catch (err) {
+    if (err instanceof Forbidden) return fail(err.message);
+    console.error("reopenDailyReport failed", err);
+    return fail("Could not reopen the report. Try again.");
+  }
+}
+
+/** A reviewer changes someone's report for them (any day, reviewed or not). The review stays as it is. */
+export async function editDailyReportFor(input: unknown): Promise<SimpleResult> {
+  try {
+    const parsed = adminReportSchema.safeParse(input);
+    if (!parsed.success) return fail(parsed.error.issues[0]!.message, String(parsed.error.issues[0]!.path[0] ?? ""));
+    const v = parsed.data;
+    const { actor, r } = await managedReport(v.id);
+    // Answers keep the labels and types they were sent with; only their values change.
+    const given = new Map(v.answers.map((a) => [a.id, a.value]));
+    const answers = parseAnswers(r.answers).map((a) => {
+      if (!given.has(a.id)) return a;
+      const raw = given.get(a.id) ?? null;
+      const value =
+        raw === null || raw === ""
+          ? null
+          : a.type === "number"
+            ? Number.isFinite(Number(raw))
+              ? Number(raw)
+              : null
+            : a.type === "yesno"
+              ? raw === true || raw === "true"
+              : String(raw);
+      return { ...a, value };
+    });
+    const data = {
+      tasks: v.tasks as unknown as Prisma.InputJsonValue,
+      summary: v.summary,
+      tomorrowPlan: v.tomorrowPlan,
+      blockers: v.blockers,
+      answers: answers.length ? (answers as unknown as Prisma.InputJsonValue) : Prisma.DbNull,
+    };
+    await prisma.$transaction(async (tx) => {
+      await tx.dailyReport.update({ where: { id: r.id }, data });
+      await writeAudit(
+        {
+          actorId: actor.id,
+          action: "UPDATE",
+          entity: "DailyReport",
+          entityId: r.id,
+          before: { employee: r.employee.fullName, ...contentOf(r) },
+          after: { date: dbToYmd(r.date), tasks: v.tasks, summary: v.summary, tomorrowPlan: v.tomorrowPlan, blockers: v.blockers, answers, onBehalfOf: r.employee.fullName },
+          reason: v.reason || null,
+        },
+        tx,
+      );
+    });
+    revalidate();
+    return { ok: true, message: `${r.employee.fullName}'s report saved` };
+  } catch (err) {
+    if (err instanceof Forbidden) return fail(err.message);
+    console.error("editDailyReportFor failed", err);
+    return fail("Could not save the report. Try again.");
+  }
+}
+
+/** Deletes a report for good (its content is kept in the audit log). */
+export async function deleteDailyReport(input: unknown): Promise<SimpleResult> {
+  try {
+    const parsed = reportActionSchema.safeParse(input);
+    if (!parsed.success) return fail(parsed.error.issues[0]!.message);
+    const { actor, r } = await managedReport(parsed.data.id);
+    await prisma.$transaction(async (tx) => {
+      await tx.dailyReport.delete({ where: { id: r.id } });
+      await writeAudit({ actorId: actor.id, action: "DELETE", entity: "DailyReport", entityId: r.id, before: { employee: r.employee.fullName, ...contentOf(r) }, reason: parsed.data.reason || null }, tx);
+    });
+    revalidate();
+    return { ok: true, message: `${r.employee.fullName}'s report for ${formatDate(dbToYmd(r.date))} deleted` };
+  } catch (err) {
+    if (err instanceof Forbidden) return fail(err.message);
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2025") return fail("This report was already deleted. Refresh the page.");
+    console.error("deleteDailyReport failed", err);
+    return fail("Could not delete the report. Try again.");
   }
 }
 

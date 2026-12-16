@@ -90,7 +90,15 @@ export function BranchesSection({ branches, myIp }: { branches: BranchRow[]; /**
                       className="text-ink-3 hover:text-danger max-md:h-11"
                       aria-label={`Delete ${b.name}`}
                       title={`Delete ${b.name}?`}
-                      description="Only a branch nothing uses can be deleted. Punches made there keep their times; only the branch label is cleared."
+                      description={
+                        <>
+                          {b.people > 0
+                            ? `${b.people} ${b.people === 1 ? "person" : "people"} (and anyone who worked there before) move to ${branches.find((x) => x.isMain)?.name ?? "the main branch"}, and their days are worked out again. `
+                            : "Anyone who worked there before moves to the main branch. "}
+                          {b.holidays > 0 && `Holidays only for ${b.name} are deleted; shared ones stop covering it. `}
+                          Punches made there keep their times; only the branch label is cleared.
+                        </>
+                      }
                       confirmLabel="Delete branch"
                       action={() => deleteBranch(b.id)}
                       onDone={() => router.refresh()}

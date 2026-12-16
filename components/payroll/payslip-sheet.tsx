@@ -1,17 +1,19 @@
 "use client";
 
-import { ChevronDown, Download, Loader2, Plus, X } from "lucide-react";
+import { ChevronDown, Download, Loader2, Pencil, Plus, Trash2, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, useTransition } from "react";
 import { toast } from "sonner";
 import { DrawerContent, drawerBody, drawerDescription, drawerFooter, drawerHeader, drawerTitle } from "@/components/requests/drawer";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { addAdjustment, removeAdjustment } from "@/lib/actions/payroll";
+import { Textarea } from "@/components/ui/textarea";
+import { addAdjustment, deletePayslip, removeAdjustment } from "@/lib/actions/payroll";
 import { amountInWords } from "@/lib/payroll/calculate";
 import { payslipItems, registrationFacts, statutoryFacts, taxSummary, taxWorking, type Registrations, type SlipFact } from "@/lib/payroll/payslip-parts";
 import { days, rupees, type PayslipView } from "@/lib/payroll/types";
@@ -19,15 +21,18 @@ import { formatDate, monthLabel } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { maskAccount } from "@/lib/validations/payroll";
 import { FormError, Note } from "./bits";
+import { PayslipEditForm } from "./payslip-edit-form";
 
 export type SheetPayslip = PayslipView & {
   notes?: string[];
-  adjustable?: boolean;
+  /** Worked out from saved inputs (false once imported or edited by hand) */
+  recalculable?: boolean;
 };
 
 /**
  * One payslip: days, earnings and deductions, net pay in figures and words, and the PDF.
- * HR can add or remove adjustments (bonus, advance recovery…) while the month is a draft.
+ * When `editable` (a draft month, or any month for a Super Admin), HR can add or remove
+ * adjustments (bonus, advance recovery…), edit every figure and detail by hand, or delete it.
  * Below the net pay: what the company pays on top (cost to company), the government numbers and
  * the income-tax summary; HR also sees the tax working (`showWorking`).
  */
@@ -55,6 +60,8 @@ export function PayslipSheet({
   const [label, setLabel] = useState("");
   const [amount, setAmount] = useState("");
   const [note, setNote] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     setError("");
@@ -62,9 +69,11 @@ export function PayslipSheet({
     setLabel("");
     setAmount("");
     setNote("");
+    setEditing(false);
+    setDeleting(false);
   }, [payslip?.id]);
 
-  const canAdjust = editable && !!payslip?.adjustable && payslip.status === "DRAFT";
+  const canAdjust = editable && !!payslip;
   const run = (fn: () => ReturnType<typeof addAdjustment>, after?: () => void) =>
     start(async () => {
       setError("");
@@ -86,7 +95,25 @@ export function PayslipSheet({
   return (
     <Sheet open={!!p} onOpenChange={(o) => !o && !pending && onClose()}>
       <DrawerContent size="form">
-        {p && (
+        {p && editing && (
+          <>
+            <SheetHeader className={drawerHeader}>
+              <SheetTitle className={drawerTitle}>
+                Edit {p.details.name}&apos;s payslip · {monthLabel(p.month)}
+              </SheetTitle>
+              <SheetDescription className={drawerDescription}>Gross, deductions and net pay are worked out from the lines. The change is kept in the audit log.</SheetDescription>
+            </SheetHeader>
+            <PayslipEditForm
+              payslip={p}
+              onCancel={() => setEditing(false)}
+              onSaved={() => {
+                setEditing(false);
+                router.refresh();
+              }}
+            />
+          </>
+        )}
+        {p && !editing && (
           <>
             <SheetHeader className={drawerHeader}>
               <SheetTitle className={drawerTitle}>
@@ -98,6 +125,7 @@ export function PayslipSheet({
             <div className={cn(drawerBody, "space-y-5")}>
               <NetHero net={p.net} gross={p.gross} deductions={p.deductions} />
               {p.status === "DRAFT" && <Note>This month is a draft. The payslip can still change and the employee can&apos;t see it yet.</Note>}
+              {p.status === "LOCKED" && editable && <Note>This month is locked. As a Super Admin you can still change or delete this payslip; the employee sees changes straight away.</Note>}
               {!!p.notes?.length && (
                 <Note>
                   <ul className="space-y-1">
@@ -200,9 +228,17 @@ export function PayslipSheet({
               )}
 
               {canAdjust && !adding && (
-                <Button variant="outline" onClick={() => setAdding(true)}>
-                  <Plus /> Add an adjustment
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="outline" onClick={() => setAdding(true)} disabled={pending}>
+                    <Plus /> Add an adjustment
+                  </Button>
+                  <Button variant="outline" onClick={() => setEditing(true)} disabled={pending}>
+                    <Pencil /> Edit payslip
+                  </Button>
+                  <Button variant="ghost" className="text-danger" onClick={() => setDeleting(true)} disabled={pending}>
+                    <Trash2 /> Delete payslip
+                  </Button>
+                </div>
               )}
               {canAdjust && adding && (
                 <form
@@ -305,7 +341,63 @@ export function PayslipSheet({
           </>
         )}
       </DrawerContent>
+      {p && editable && (
+        <DeletePayslipDialog
+          open={deleting}
+          payslip={p}
+          onClose={() => setDeleting(false)}
+          onDeleted={() => {
+            setDeleting(false);
+            onClose();
+            router.refresh();
+          }}
+        />
+      )}
     </Sheet>
+  );
+}
+
+function DeletePayslipDialog({ open, payslip: p, onClose, onDeleted }: { open: boolean; payslip: SheetPayslip; onClose: () => void; onDeleted: () => void }) {
+  const [pending, start] = useTransition();
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState("");
+  const go = () =>
+    start(async () => {
+      setError("");
+      const res = await deletePayslip(p.id, reason);
+      if (!res.ok) return setError(res.error);
+      toast.success(res.message);
+      setReason("");
+      onDeleted();
+    });
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && !pending && (setError(""), onClose())}>
+      <DialogContent className="sm:max-w-[440px]">
+        <DialogHeader>
+          <DialogTitle className="text-title-3 text-ink">
+            Delete {p.details.name}&apos;s payslip for {monthLabel(p.month)}?
+          </DialogTitle>
+          <DialogDescription className="text-body text-ink-2 tabular-nums">
+            Net pay {rupees(p.net)}. {p.status === "LOCKED" ? "This month is locked, so the employee loses this payslip straight away." : "The rest of the month stays as it is."}{" "}
+            {p.source === "CALCULATED" && p.status === "DRAFT" ? "Calculate again brings it back while the month is a draft." : "It can't be brought back here."}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-1.5">
+          <Label htmlFor="del-slip-reason">Reason (optional)</Label>
+          <Textarea id="del-slip-reason" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} placeholder="Kept in the audit log" />
+        </div>
+        <FormError>{error}</FormError>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={pending}>
+            Cancel
+          </Button>
+          <Button variant="destructive" onClick={go} disabled={pending} aria-busy={pending || undefined}>
+            {pending && <Loader2 className="animate-spin" />}
+            Delete payslip
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 

@@ -386,6 +386,26 @@ export type QuotaRuleInput = z.infer<typeof quotaRuleFormSchema>;
 
 export const allocateYearSchema = z.coerce.number<number>().int().min(2000).max(2100);
 
+/** Days in a balance: 0 to 366, in steps of 0.5 (half days). */
+const balanceDays = (what: string) =>
+  z.coerce
+    .number<number>({ message: `Enter the ${what} days` })
+    .min(0, `${what[0]!.toUpperCase()}${what.slice(1)} days can't be negative`)
+    .max(366, "At most 366 days")
+    .refine((n) => Number.isInteger(n * 2), "Use whole or half days, e.g. 1.5");
+
+/** HR sets one employee's balance for a leave type and year by hand (kept by later allocations). */
+export const adjustBalanceSchema = z.object({
+  employeeId: z.number().int().positive(),
+  leaveTypeId: z.number().int().positive(),
+  year: z.number().int().min(2000).max(2100),
+  allotted: balanceDays("allotted"),
+  carriedForward: balanceDays("carried forward"),
+  used: balanceDays("used"),
+  reason: z.string().trim().max(500).optional(),
+});
+export type AdjustBalanceInput = z.input<typeof adjustBalanceSchema>;
+
 /** What an employee gets for a leave type in a year, given last year's balance. */
 export function allocationFor(
   type: { yearlyQuota: number; carryForward: boolean; maxCarryForward: number },

@@ -164,12 +164,18 @@ export function accountRankError(actor: GuardActor & { branchIds: number[] | nul
   return null;
 }
 
-/** Built-in roles: Super Admin is read-only; HR and Employee keep their names. */
-export function roleEditError(role: { systemKey: string | null; name: string }, input: { name: string }): string | null {
-  if (role.systemKey === "SUPER_ADMIN") return "The Super Admin role always has every permission and can't be changed.";
-  if (role.systemKey && input.name.trim() !== role.name) return "Built-in roles can't be renamed.";
+/**
+ * Built-in roles: a Super Admin may rename and edit them (the Super Admin role's name and
+ * description only: it always has every permission). Others keep the built-in names and can't
+ * touch the Super Admin role.
+ */
+export function roleEditError(role: { systemKey: string | null; name: string }, input: { name: string }, actor: Pick<GuardActor, "isSuperAdmin">): string | null {
+  if (role.systemKey === "SUPER_ADMIN" && !actor.isSuperAdmin) return "Only a Super Admin can edit the Super Admin role.";
+  if (role.systemKey && !actor.isSuperAdmin && input.name.trim() !== role.name) return "Only a Super Admin can rename a built-in role.";
   return null;
 }
+
+export const BUILT_IN_DELETE = "Built-in roles can't be deleted: the app uses them for new employees, HR and the owner account. You can rename them and change their permissions instead.";
 
 /** A role may go only if it's custom and either unused or its people are moved to another role first. */
 export function roleDeleteError(
@@ -177,7 +183,7 @@ export function roleDeleteError(
   moveTo: { id: number; systemKey: string | null } | null,
   actor: Pick<GuardActor, "isSuperAdmin">,
 ): string | null {
-  if (role.systemKey) return "Built-in roles can't be deleted.";
+  if (role.systemKey) return BUILT_IN_DELETE;
   if (role.userCount === 0) return null;
   if (!moveTo) return `${role.userCount} ${role.userCount === 1 ? "person has" : "people have"} this role. Move them to another role first.`;
   if (moveTo.id === role.id) return "Pick a different role to move them to.";
@@ -185,7 +191,7 @@ export function roleDeleteError(
   return null;
 }
 
-export type UserOp = "role" | "disable" | "enable" | "unlock" | "reset" | "signout" | "phone" | "twostep";
+export type UserOp = "role" | "disable" | "enable" | "unlock" | "reset" | "signout" | "phone" | "twostep" | "edit" | "delete";
 
 export interface GuardTarget {
   id: number;
@@ -193,17 +199,13 @@ export interface GuardTarget {
   isActive: boolean;
 }
 
-const SELF_MESSAGE: Partial<Record<UserOp, string>> = {
-  role: "You can't change your own role.",
-  disable: "You can't disable your own sign-in.",
-  signout: "You can't sign yourself out everywhere from here. Use Sign out instead.",
-  reset: "Use Change password to change your own password.",
-  twostep: "Turn off your own two-step sign-in from Sign-in security.",
-};
+export const LAST_SUPER_ADMIN = "There must always be at least one active Super Admin, or nobody could manage the app. Make someone else a Super Admin first.";
 
 /**
  * Whether `actor` may perform `op` on `target`. Enforced in the server actions (the UI only
  * hides what this would refuse). `activeSuperAdmins` counts active Super Admin accounts now.
+ * Admins may do everything to their own account too (edit, reset, change role, disable, delete).
+ * The one hard safety rule: nothing may leave zero active Super Admins.
  */
 export function userActionError(
   actor: Pick<GuardActor, "id" | "isSuperAdmin">,
@@ -211,13 +213,58 @@ export function userActionError(
   op: UserOp,
   ctx: { activeSuperAdmins: number; newRoleIsSuperAdmin?: boolean },
 ): string | null {
-  if (actor.id === target.id && SELF_MESSAGE[op]) return SELF_MESSAGE[op]!;
   if (target.isSuperAdmin && !actor.isSuperAdmin) return "Only a Super Admin can change a Super Admin's account.";
   if (op === "role" && ctx.newRoleIsSuperAdmin && !actor.isSuperAdmin) return "Only a Super Admin can give someone the Super Admin role.";
-  const removesSuperAdmin = target.isSuperAdmin && target.isActive && (op === "disable" || (op === "role" && !ctx.newRoleIsSuperAdmin));
-  if (removesSuperAdmin && ctx.activeSuperAdmins <= 1) return "There must always be at least one active Super Admin.";
+  const removesSuperAdmin = target.isSuperAdmin && target.isActive && (op === "disable" || op === "delete" || (op === "role" && !ctx.newRoleIsSuperAdmin));
+  if (removesSuperAdmin && ctx.activeSuperAdmins <= 1) return LAST_SUPER_ADMIN;
   return null;
 }
+
+// ---- Sign-in account form ---------------------------------------------------------
+
+/**
+ * Sign-in details, normalised the way sign-in looks them up (lib/credentials.ts identifierWhere):
+ * an email has an "@", a phone is 10 digits, a username is anything else (so it can't contain "@"
+ * and must have a letter). All lower case.
+ */
+const loginIdsBase = z.object({
+  name: z.string().trim().min(2, "Type their name").max(150, "Keep the name under 150 characters"),
+  email: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .max(191, "Keep the email under 191 characters")
+    .refine((v) => v === "" || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), "Type a full email address, like name@company.com"),
+  phone: z
+    .string()
+    .transform((v) => v.replace(/\D/g, "").replace(/^91(?=\d{10}$)/, ""))
+    .refine((v) => v === "" || /^\d{10}$/.test(v), "Type a 10-digit mobile number"),
+  username: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .refine((v) => v === "" || (v.length >= 3 && v.length <= 50), "Use 3 to 50 characters")
+    .refine((v) => v === "" || /^[a-z0-9._-]+$/.test(v), "Use only letters, numbers, dots, dashes and underscores")
+    .refine((v) => v === "" || /[a-z]/.test(v), "Include at least one letter, so it isn't read as a phone number"),
+  roleId: z.number().int().positive("Pick a role"),
+});
+
+const hasOneId = (v: { email: string; phone: string; username: string }) => !!(v.email || v.phone || v.username);
+const ONE_ID = { message: "Give at least one of email, mobile number or username to sign in with", path: ["email"] };
+
+export const loginIdsSchema = loginIdsBase.refine(hasOneId, ONE_ID);
+export const userAccountSchema = loginIdsBase.extend({ isActive: z.boolean() }).refine(hasOneId, ONE_ID);
+export type UserAccountInput = z.input<typeof userAccountSchema>;
+export type NewUserInput = z.input<typeof loginIdsSchema>;
+/** "My profile": anyone's own name and sign-in details (no role or on/off). */
+export const myProfileSchema = loginIdsBase.omit({ roleId: true }).refine(hasOneId, ONE_ID);
+export type MyProfileInput = z.input<typeof myProfileSchema>;
+
+// ---- Audit log clean-up -------------------------------------------------------------
+
+export const auditDeleteIdsSchema = z.array(z.number().int().positive()).min(1, "Pick at least one entry").max(500, "Delete at most 500 entries at a time");
+/** "Delete entries older than" a day (IST, "YYYY-MM-DD"): entries before that day's midnight go. */
+export const auditDeleteBeforeSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick a date");
 
 // ---- Activity labels ------------------------------------------------------------
 
@@ -241,6 +288,12 @@ export const ACTIVITY_LABEL: Record<string, string> = {
   TWO_STEP_OFF: "Turned off two-step sign-in",
   TWO_STEP_RECOVERY_CODES: "Made new recovery codes",
   TWO_STEP_RESET_BY_ADMIN: "Two-step sign-in turned off by an admin",
+  USER_CREATE: "Sign-in account created",
+  USER_UPDATE: "Account details edited",
+  USER_DELETE: "Sign-in account deleted",
+  MOBILE_DEVICE_REMOVE: "Phone removed by an admin",
+  MOBILE_DEVICE_DELETE: "Phone record deleted by an admin",
+  AUDIT_DELETE: "Deleted audit log entries",
 };
 
 export const SIGN_IN_ACTIONS = ["LOGIN", "LOGOUT", "LOGIN_FAILED", "LOCKED"] as const;

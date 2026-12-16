@@ -47,8 +47,13 @@ export function RoleSheet({
   const [pending, start] = useTransition();
   const [formError, setFormError] = useState("");
   const editing = !!role;
-  const readOnly = role?.systemKey === "SUPER_ADMIN";
+  const ownerRole = role?.systemKey === "SUPER_ADMIN";
+  /** Only a Super Admin can edit the Super Admin role (its name, description and daily reports). */
+  const readOnly = ownerRole && !actor.isSuperAdmin;
+  /** The Super Admin role always has every permission and reaches everyone. */
+  const lockedAccess = ownerRole;
   const builtIn = !!role?.systemKey;
+  const nameLocked = builtIn && !actor.isSuperAdmin;
 
   const form = useForm<RoleInput>({ resolver: zodResolver(roleSchema), defaultValues: defaults(role) });
   const { register, control, formState, setValue } = form;
@@ -110,11 +115,13 @@ export function RoleSheet({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent className="gap-0 border-line bg-raised p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-[560px]">
         <SheetHeader className="gap-1 border-b border-line px-5 py-4 pr-14 sm:px-6">
-          <SheetTitle className="text-title-3 text-ink">{readOnly ? "Super Admin" : editing ? `Edit ${role!.name}` : "New role"}</SheetTitle>
+          <SheetTitle className="text-title-3 text-ink">{readOnly ? role!.name : editing ? `Edit ${role!.name}` : "New role"}</SheetTitle>
           <SheetDescription className="text-body text-ink-2">
             {readOnly
-              ? "The owner role always has every permission and reaches everyone. It can't be changed."
-              : editing
+              ? "The owner role always has every permission and reaches everyone. Only a Super Admin can edit it."
+              : ownerRole
+                ? "The owner role always has every permission and reaches everyone. You can change its name, description and daily reports."
+                : editing
                 ? `${role!.userCount} ${role!.userCount === 1 ? "person has" : "people have"} this role · changes apply on their next click`
                 : "Pick what people with this role can do and whose records they reach."}
           </SheetDescription>
@@ -125,8 +132,9 @@ export function RoleSheet({
             <legend className="text-label font-semibold text-ink mb-3">Role</legend>
             <div className="space-y-1.5">
               <Label htmlFor="role-name">Name</Label>
-              <Input id="role-name" autoFocus={!editing} readOnly={builtIn} className={cn(builtIn && "bg-sunken text-ink-3")} placeholder="e.g. Team Lead" aria-invalid={!!errors.name} {...register("name")} />
-              {builtIn && !readOnly && <p className="text-caption text-ink-3">Built-in roles keep their name.</p>}
+              <Input id="role-name" autoFocus={!editing} readOnly={nameLocked} className={cn(nameLocked && "bg-sunken text-ink-3")} placeholder="e.g. Team Lead" aria-invalid={!!errors.name} {...register("name")} />
+              {nameLocked && !readOnly && <p className="text-caption text-ink-3">Only a Super Admin can rename a built-in role.</p>}
+              {builtIn && !nameLocked && <p className="text-caption text-ink-3">Built-in role: you can rename it, but it can&apos;t be deleted because the app depends on it.</p>}
               {err(errors.name?.message)}
             </div>
             <div className="space-y-1.5">
@@ -136,7 +144,7 @@ export function RoleSheet({
             </div>
           </fieldset>
 
-          <fieldset className="space-y-3" disabled={readOnly}>
+          <fieldset className="space-y-3" disabled={lockedAccess}>
             <legend className="text-label font-semibold text-ink mb-3">Reach · whose records</legend>
             <Controller
               control={control}
@@ -151,10 +159,10 @@ export function RoleSheet({
                         htmlFor={`scope-${s}`}
                         className={cn(
                           "flex min-h-11 cursor-pointer items-start gap-3 rounded-md border border-line p-3.5 transition-colors duration-[120ms] has-data-checked:border-brand has-data-checked:bg-brand-subtle has-data-checked:ring-1 has-data-checked:ring-brand",
-                          (blocked || readOnly) && "cursor-not-allowed bg-sunken text-ink-disabled",
+                          (blocked || lockedAccess) && "cursor-not-allowed bg-sunken text-ink-disabled",
                         )}
                       >
-                        <RadioGroupItem id={`scope-${s}`} value={s} disabled={blocked || readOnly} className="mt-0.5" />
+                        <RadioGroupItem id={`scope-${s}`} value={s} disabled={blocked || lockedAccess} className="mt-0.5" />
                         <span className="min-w-0">
                           <span className="block text-body font-medium">{SCOPE_LABEL[s].label}</span>
                           <span className="mt-0.5 block text-caption text-ink-3">{SCOPE_LABEL[s].hint}</span>
@@ -287,7 +295,7 @@ export function RoleSheet({
                       <Checkbox
                         id={groupId}
                         checked={groupState}
-                        disabled={readOnly || allowed.length === 0}
+                        disabled={lockedAccess || allowed.length === 0}
                         aria-label={`Select all in ${group}`}
                         onCheckedChange={(v) => {
                           const next = new Set(selected);
@@ -311,15 +319,15 @@ export function RoleSheet({
                         const id = `perm-${k.replace(".", "-")}`;
                         return (
                           <li key={k}>
-                            <label htmlFor={id} className={cn("flex items-start gap-3 px-3.5 py-3", readOnly || blocked ? "cursor-not-allowed" : "cursor-pointer hover:bg-sunken")}>
-                              <Checkbox id={id} className="mt-0.5" checked={selected.has(k)} disabled={readOnly || blocked} onCheckedChange={(v) => toggle(k, v === true)} />
+                            <label htmlFor={id} className={cn("flex items-start gap-3 px-3.5 py-3", lockedAccess || blocked ? "cursor-not-allowed" : "cursor-pointer hover:bg-sunken")}>
+                              <Checkbox id={id} className="mt-0.5" checked={selected.has(k)} disabled={lockedAccess || blocked} onCheckedChange={(v) => toggle(k, v === true)} />
                               <span className="min-w-0 flex-1">
                                 <span className="flex flex-wrap items-center gap-x-2 text-body font-medium">
                                   {PERMISSIONS[k].label}
                                   <code className="tabular-nums text-caption font-normal text-ink-3">{k}</code>
                                 </span>
                                 <span className="mt-0.5 block text-caption text-ink-3">{PERMISSIONS[k].hint}</span>
-                                {blocked && !readOnly && (
+                                {blocked && !lockedAccess && (
                                   <span className="mt-1 inline-flex items-center gap-1 text-caption text-ink-3">
                                     <Lock className="size-3" /> You don&apos;t have this yourself
                                   </span>
@@ -349,7 +357,7 @@ export function RoleSheet({
         <div className="border-t border-line bg-sunken px-5 py-3 sm:px-6" aria-live="polite">
           <p className="text-caption text-ink-3">Summary</p>
           <p className="mt-1 line-clamp-3 text-body text-ink" data-testid="role-summary">
-            {roleSummary(readOnly ? PERMISSION_KEYS : permissions, readOnly ? "ALL" : scope)}
+            {roleSummary(lockedAccess ? PERMISSION_KEYS : permissions, lockedAccess ? "ALL" : scope)}
           </p>
         </div>
 

@@ -53,7 +53,8 @@ function uniqueError(err: unknown): EmployeeResult | null {
   const target = String(e.meta?.target ?? "");
   if (target.includes("email")) return fail("Another sign-in already uses this email.", "email");
   if (target.includes("phone")) return fail("Another sign-in already uses this phone number.", "phone");
-  if (target.includes("code")) return fail("That employee code was just taken. Try again.");
+  if (target.includes("username")) return fail("Another sign-in already uses this username.", "username");
+  if (target.includes("code")) return fail("Another employee already uses this code.", "code");
   return fail("That value is already in use.");
 }
 
@@ -123,6 +124,28 @@ function checkAccountAdmin(actor: SessionUser, user: Account, what: string) {
     branchIds: user.accessRole?.branches.map((b) => b.branchId) ?? [],
   });
   if (rank) throw new Forbidden(rank);
+}
+
+/**
+ * The app must always keep at least one active Super Admin. Run inside the transaction after the
+ * change: throwing rolls it back.
+ */
+async function keepASuperAdmin(tx: Prisma.TransactionClient) {
+  const left = await tx.user.count({ where: { role: "SUPER_ADMIN", isActive: true } });
+  if (!left) throw new Forbidden("This would leave no active Super Admin. Make someone else a Super Admin first.");
+}
+
+/** Friendly checks for a changed employee code or username (the unique indexes back them up). */
+async function identityClash(v: EmployeeValues, employeeId: number | null, userId: number | null): Promise<EmployeeResult | null> {
+  if (v.code) {
+    const other = await prisma.employee.findFirst({ where: { code: v.code, ...(employeeId && { id: { not: employeeId } }) }, select: { fullName: true, deletedAt: true } });
+    if (other) return fail(`${other.fullName}${other.deletedAt ? " (removed)" : ""} already uses the code ${v.code}.`, "code");
+  }
+  if (v.username) {
+    const other = await prisma.user.findFirst({ where: { username: v.username, ...(userId && { id: { not: userId } }) }, select: { id: true } });
+    if (other) return fail("Another sign-in already uses this username.", "username");
+  }
+  return null;
 }
 
 /** Employees outside the actor's reach can't be seen or changed. Returns the reach (null = everyone). */
@@ -198,6 +221,9 @@ export async function createEmployee(input: EmployeeInput): Promise<EmployeeResu
     const branches = await resolveBranches(v, actor);
     if (isFailure(branches)) return branches;
     const { branchId, punchBranchIds } = branches as { branchId: number | null; punchBranchIds: number[] };
+    if (v.username && !v.login.enabled) return fail("Turn on “Can sign in” to give them a username.", "username");
+    const clash = await identityClash(v, null, null);
+    if (clash) return clash;
 
     const password = v.login.enabled ? tempPassword() : undefined;
     const employee = await prisma.$transaction(async (tx) => {
@@ -208,6 +234,7 @@ export async function createEmployee(input: EmployeeInput): Promise<EmployeeResu
               name: v.fullName,
               email: v.email || null,
               phone: v.phone || null,
+              username: v.username || null,
               role: "EMPLOYEE",
               passwordHash: await hashPassword(password),
               mustChangePassword: true,
@@ -217,7 +244,7 @@ export async function createEmployee(input: EmployeeInput): Promise<EmployeeResu
       if (user && role) await assignAccessRole(tx, user.id, role.id);
       const created = await tx.employee.create({
         data: {
-          code: await nextEmployeeCode(tx),
+          code: v.code || (await nextEmployeeCode(tx)),
           fullName: v.fullName,
           phone: v.phone || null,
           email: v.email || null,
@@ -262,8 +289,9 @@ export async function updateEmployee(id: number, input: EmployeeInput): Promise<
     if (!parsed.success) return fail(parsed.error.issues[0]!.message, String(parsed.error.issues[0]!.path[0] ?? ""));
     const v = parsed.data;
 
+    // Removed employees can be corrected too (by someone who sees the whole company, as for restoring them).
     const before = await prisma.employee.findFirst({
-      where: { id, deletedAt: null },
+      where: { id },
       include: {
         user: ACCOUNT,
         shifts: { orderBy: { effectiveFrom: "desc" } },
@@ -271,7 +299,13 @@ export async function updateEmployee(id: number, input: EmployeeInput): Promise<
       },
     });
     if (!before) return fail("This employee no longer exists.");
+    if (before.deletedAt && reach !== null) throw new Forbidden("Only people who can see the whole company can change a removed employee.");
     checkSuperAdminAccount(actor, before.user);
+    if (v.username && !before.user && !v.login.enabled) return fail("Turn on “Can sign in” to give them a username.", "username");
+    const clash = await identityClash(v, id, before.userId);
+    if (clash) return clash;
+    const codeChanged = !!v.code && v.code !== before.code;
+    const usernameChanged = !!before.user && (v.username || null) !== (before.user.username ?? null);
     if (reach && v.managerId !== before.managerId && (!v.managerId || !reach.includes(v.managerId))) return fail("Pick a reporting manager from your team.", "managerId");
 
     // Sign-in role: checked when a sign-in is given, turned back on, or its role changes.
@@ -284,8 +318,9 @@ export async function updateEmployee(id: number, input: EmployeeInput): Promise<
     const emailChanged = !!before.user && (v.email || null) !== (before.user.email ?? null);
     // Letting an office-only person work from anywhere widens their access like a role change would.
     const remoteChanged = (v.remoteAllowedUntil || null) !== (before.remoteAllowedUntil ? dbToYmd(before.remoteAllowedUntil) : null);
-    if (before.user && (emailChanged || roleChanged || remoteChanged || (before.user.isActive && !v.login.enabled))) checkAccountAdmin(actor, before.user, "change the sign-in of");
-    if (before.user && before.user.id === actor.id && (roleChanged || remoteChanged || !v.login.enabled)) throw new Forbidden("You can't change your own role, office rule or sign-in.");
+    // A new sign-in name is a new way into the account: same rule as an email change.
+    if (before.user && (emailChanged || usernameChanged || roleChanged || remoteChanged || (before.user.isActive && !v.login.enabled))) checkAccountAdmin(actor, before.user, "change the sign-in of");
+    // Admins may change their own record and sign-in too; the last active Super Admin is kept below.
     const beforeLogin = before.user ? (before.user.isActive ? roleNameOf(before.user) : "DISABLED") : null;
     const afterLogin = role ? role.name : before.user ? "DISABLED" : null;
     const refError = await validateRefs(v, id);
@@ -313,7 +348,7 @@ export async function updateEmployee(id: number, input: EmployeeInput): Promise<
       if (v.login.enabled && !before.user) {
         password = tempPassword();
         const user = await tx.user.create({
-          data: { name: v.fullName, email: v.email || null, phone: v.phone || null, role: "EMPLOYEE", passwordHash: await hashPassword(password), mustChangePassword: true },
+          data: { name: v.fullName, email: v.email || null, phone: v.phone || null, username: v.username || null, role: "EMPLOYEE", passwordHash: await hashPassword(password), mustChangePassword: true },
         });
         await assignAccessRole(tx, user.id, role!.id);
         userId = user.id;
@@ -324,6 +359,7 @@ export async function updateEmployee(id: number, input: EmployeeInput): Promise<
             name: v.fullName,
             email: v.email || null,
             phone: v.phone || null,
+            username: v.username || null,
             isActive: v.login.enabled,
           },
         });
@@ -353,13 +389,16 @@ export async function updateEmployee(id: number, input: EmployeeInput): Promise<
           designationId,
           userId,
           branchId,
+          ...(codeChanged && { code: v.code }),
         },
       });
+      // A role change or sign-in switched off must leave an active Super Admin.
+      if (before.user?.role === "SUPER_ADMIN") await keepASuperAdmin(tx);
       // A move is kept with its date, so earlier days keep the old branch's holidays and weekly offs.
       if (before.branchId !== branchId || before.departmentId !== departmentId || before.designationId !== designationId) {
         moved = true;
         const lockedMonth = await tx.payrollRun.findFirst({ where: { status: "LOCKED", month: { gte: moveFrom.slice(0, 7) }, payslips: { some: { employeeId: id } } }, select: { month: true } });
-        if (lockedMonth) throw new Forbidden(`Payroll for ${monthLabel(lockedMonth.month)} is locked for ${v.fullName}, so the move must take effect after that month.`);
+        if (lockedMonth && !actor.isSuperAdmin) throw new Forbidden(`Payroll for ${monthLabel(lockedMonth.month)} is locked for ${v.fullName}, so the move must take effect after that month.`);
         if (!(await tx.employeePlacement.count({ where: { employeeId: id } }))) {
           await tx.employeePlacement.create({
             data: { employeeId: id, effectiveFrom: ymdToDb(v.joiningDate), branchId: before.branchId, departmentId: before.departmentId, designationId: before.designationId },
@@ -397,8 +436,8 @@ export async function updateEmployee(id: number, input: EmployeeInput): Promise<
           action: "UPDATE",
           entity: "Employee",
           entityId: id,
-          before: { ...snapshot(before), shiftId: current?.shiftId ?? null, punchBranchIds: beforePunchBranches, login: beforeLogin },
-          after: { ...snapshot(after), shiftId: v.shiftId, shiftFrom, ...(moved && { moveFrom }), punchBranchIds: [...punchBranchIds].sort((a, b) => a - b), login: afterLogin },
+          before: { ...snapshot(before), code: before.code, username: before.user?.username ?? null, shiftId: current?.shiftId ?? null, punchBranchIds: beforePunchBranches, login: beforeLogin },
+          after: { ...snapshot(after), code: after.code, username: before.user || password ? v.username || null : null, shiftId: v.shiftId, shiftFrom, ...(moved && { moveFrom }), punchBranchIds: [...punchBranchIds].sort((a, b) => a - b), login: afterLogin },
         },
         tx,
       );
@@ -441,13 +480,13 @@ export async function deleteEmployee(id: number, reason: string): Promise<Employ
     const e = await prisma.employee.findFirst({ where: { id, deletedAt: null }, include: { user: ACCOUNT } });
     if (!e) return fail("This employee no longer exists.");
     checkAccountAdmin(actor, e.user, "remove");
-    if (e.userId === actor.id) throw new Forbidden("You can't remove your own record.");
 
     await prisma.$transaction(async (tx) => {
       await tx.employee.update({ where: { id }, data: { deletedAt: new Date() } });
       // Their reports move up to nobody; HR can reassign them.
       await tx.employee.updateMany({ where: { managerId: id }, data: { managerId: null } });
       if (e.userId) await tx.user.update({ where: { id: e.userId }, data: { isActive: false, sessionVersion: { increment: 1 } } }); // old sessions stay dead if the account is turned back on
+      if (e.user?.role === "SUPER_ADMIN") await keepASuperAdmin(tx);
       await writeAudit({ actorId: actor.id, action: "DELETE", entity: "Employee", entityId: id, before: { code: e.code, fullName: e.fullName }, reason: parsedReason.data }, tx);
     });
     revalidatePath("/employees");

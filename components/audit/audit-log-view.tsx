@@ -1,12 +1,13 @@
 "use client";
 
 import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from "@tanstack/react-table";
-import { ChevronLeft, ChevronRight, Cpu, ScrollText, Search, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Cpu, ScrollText, Search, Trash2, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Fragment, useEffect, useMemo, useState, useTransition } from "react";
 import { EmptyState } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -14,6 +15,7 @@ import * as T from "@/components/reports/table-styles";
 import { cn } from "@/lib/utils";
 import type { AuditRow } from "./audit-query";
 import { AUDIT_PAGE_SIZE, type AuditParams } from "./audit-utils";
+import { DeleteEntriesDialog } from "./audit-delete";
 import { AuditDiff } from "./audit-diff";
 import { DateRangeFilter } from "./date-range-filter";
 
@@ -26,7 +28,7 @@ export interface AuditOptions {
 
 type FilterKey = Exclude<keyof AuditParams, "page"> | "page";
 
-const DANGER = new Set(["DELETE", "LOCKED", "IMPORT_UNDO"]);
+const DANGER = new Set(["DELETE", "LOCKED", "IMPORT_UNDO", "USER_DELETE", "AUDIT_DELETE"]);
 
 export function ActionBadge({ action }: { action: string }) {
   return (
@@ -76,9 +78,14 @@ function Entity({ row }: { row: AuditRow }) {
   );
 }
 
-function Details({ row }: { row: AuditRow }) {
+function Details({ row, onDelete }: { row: AuditRow; onDelete?: (id: number) => void }) {
   return (
     <div className="space-y-3">
+      {onDelete && (
+        <Button variant="ghost" size="sm" className="float-right -mt-1 text-danger max-lg:h-11" onClick={() => onDelete(row.id)}>
+          <Trash2 /> Delete entry
+        </Button>
+      )}
       <dl className="flex flex-wrap gap-x-6 gap-y-1 text-caption text-ink-2">
         <div className="flex gap-1.5">
           <dt className="text-caption text-ink-3">Entry</dt>
@@ -102,13 +109,43 @@ function Details({ row }: { row: AuditRow }) {
   );
 }
 
-export function AuditLogView({ rows, total, page, pageCount, params, options }: { rows: AuditRow[]; total: number; page: number; pageCount: number; params: AuditParams; options: AuditOptions }) {
+export function AuditLogView({
+  rows,
+  total,
+  page,
+  pageCount,
+  params,
+  options,
+  canDelete = false,
+}: {
+  rows: AuditRow[];
+  total: number;
+  page: number;
+  pageCount: number;
+  params: AuditParams;
+  options: AuditOptions;
+  /** Super Admins can delete entries (one, the ticked ones, or older than a date) */
+  canDelete?: boolean;
+}) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const [pending, start] = useTransition();
   const [q, setQ] = useState(params.q ?? "");
   const [open, setOpen] = useState<Set<number>>(new Set());
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [deleting, setDeleting] = useState<number[] | null>(null);
+  // Only entries still on this page count as ticked (a refresh or new page drops the others).
+  const ticked = rows.filter((r) => selected.has(r.id)).map((r) => r.id);
+  const allTicked = rows.length > 0 && ticked.length === rows.length;
+  const tick = (id: number, on: boolean) =>
+    setSelected((s) => {
+      const n = new Set(s);
+      if (on) n.add(id);
+      else n.delete(id);
+      return n;
+    });
+  const askDelete = canDelete ? (id: number) => setDeleting([id]) : undefined;
 
   const setParams = (patch: Partial<Record<FilterKey, string | number | undefined>>) => {
     const next = new URLSearchParams(searchParams.toString());
@@ -138,6 +175,25 @@ export function AuditLogView({ rows, total, page, pageCount, params, options }: 
 
   const columns = useMemo<ColumnDef<AuditRow>[]>(
     () => [
+      ...(canDelete
+        ? [
+            {
+              id: "select",
+              header: () => (
+                <Checkbox
+                  checked={allTicked ? true : ticked.length ? "indeterminate" : false}
+                  onCheckedChange={(v) => setSelected(v === true ? new Set(rows.map((r) => r.id)) : new Set())}
+                  aria-label="Select every entry on this page"
+                />
+              ),
+              cell: ({ row: { original: r } }) => (
+                <span onClick={(e) => e.stopPropagation()} className="inline-flex">
+                  <Checkbox checked={selected.has(r.id)} onCheckedChange={(v) => tick(r.id, v === true)} aria-label={`Select entry ${r.id}`} />
+                </span>
+              ),
+            } satisfies ColumnDef<AuditRow>,
+          ]
+        : []),
       {
         id: "expand",
         header: () => <span className="sr-only">Expand</span>,
@@ -169,7 +225,8 @@ export function AuditLogView({ rows, total, page, pageCount, params, options }: 
       },
       { id: "ip", header: "IP", cell: ({ row }) => <span className="text-cell text-ink-3 tabular-nums">{row.original.ip ?? "—"}</span> },
     ],
-    [open],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [open, selected, canDelete, rows],
   );
 
   const table = useReactTable({ data: rows, columns, getCoreRowModel: getCoreRowModel(), manualPagination: true, pageCount });
@@ -242,6 +299,20 @@ export function AuditLogView({ rows, total, page, pageCount, params, options }: 
         )}
       </div>
 
+      {canDelete && ticked.length > 0 && (
+        <div className="flex flex-wrap items-center gap-3 border-b border-line bg-sunken px-4 py-2.5" role="region" aria-label="Selected entries">
+          <span className="text-label text-ink">
+            <span className="tabular-nums">{ticked.length}</span> selected
+          </span>
+          <Button variant="destructive" size="sm" className="max-sm:h-11" onClick={() => setDeleting(ticked)}>
+            <Trash2 /> Delete selected
+          </Button>
+          <Button variant="link" size="sm" className="max-sm:h-11" onClick={() => setSelected(new Set())}>
+            Clear
+          </Button>
+        </div>
+      )}
+
       {rows.length === 0 ? (
         <EmptyState icon={ScrollText} title={filtered ? "No entries match these filters" : "Nothing logged yet"}>
           {filtered ? "Try a wider date range or clear the filters." : "Sign-ins, employee changes, imports and approvals will be recorded here."}
@@ -277,7 +348,7 @@ export function AuditLogView({ rows, total, page, pageCount, params, options }: 
                       {expanded && (
                         <TableRow className="border-line bg-sunken hover:bg-sunken">
                           <TableCell colSpan={columns.length} id={`audit-${row.original.id}`} className="px-4 pt-3 pb-5 whitespace-normal sm:pl-16">
-                            <Details row={row.original} />
+                            <Details row={row.original} onDelete={askDelete} />
                           </TableCell>
                         </TableRow>
                       )}
@@ -293,8 +364,13 @@ export function AuditLogView({ rows, total, page, pageCount, params, options }: 
             {rows.map((r) => {
               const expanded = open.has(r.id);
               return (
-                <li key={r.id} className={cn(expanded && "bg-sunken")}>
-                  <button type="button" className="flex min-h-11 w-full items-start gap-3 px-4 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-inset" aria-expanded={expanded} aria-controls={`audit-m-${r.id}`} onClick={() => toggle(r.id)}>
+                <li key={r.id} className={cn("relative", expanded && "bg-sunken")}>
+                  {canDelete && (
+                    <label className="absolute top-1 right-1 z-10 grid size-11 cursor-pointer place-items-center">
+                      <Checkbox checked={selected.has(r.id)} onCheckedChange={(v) => tick(r.id, v === true)} aria-label={`Select entry ${r.id}`} />
+                    </label>
+                  )}
+                  <button type="button" className={cn("flex min-h-11 w-full items-start gap-3 px-4 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-inset", canDelete && "pr-14")} aria-expanded={expanded} aria-controls={`audit-m-${r.id}`} onClick={() => toggle(r.id)}>
                     <ChevronRight className={cn("mt-0.5 size-4 shrink-0 text-ink-3 transition-transform", expanded && "rotate-90")} />
                     <span className="min-w-0 flex-1 space-y-1">
                       <span className="flex flex-wrap items-center gap-2">
@@ -315,7 +391,7 @@ export function AuditLogView({ rows, total, page, pageCount, params, options }: 
                           Open {r.entity.toLowerCase()} #{r.entityId}
                         </Link>
                       )}
-                      <Details row={r} />
+                      <Details row={r} onDelete={askDelete} />
                     </div>
                   )}
                 </li>
@@ -324,6 +400,8 @@ export function AuditLogView({ rows, total, page, pageCount, params, options }: 
           </ul>
         </div>
       )}
+
+      {canDelete && <DeleteEntriesDialog ids={deleting} onClose={() => setDeleting(null)} onDeleted={() => setSelected(new Set())} />}
 
       {total > 0 && (
         <div className={T.footer}>

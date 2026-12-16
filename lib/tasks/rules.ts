@@ -86,6 +86,19 @@ export function taskRights(
   return { view: edit || isAssignee, work: edit || isAssignee, edit };
 }
 
+/**
+ * Task admin: Super Admins, and tasks.manage for assignees in reach. They may restore or
+ * permanently delete deleted tasks, and edit or delete anyone's comments.
+ */
+export function managesTask(actor: Pick<TaskActor, "isSuperAdmin" | "permissions">, task: { assigneeId: number }, ctx: { reach: number[] | null }): boolean {
+  return actor.isSuperAdmin || (can(actor, "tasks.manage") && (ctx.reach === null || ctx.reach.includes(task.assigneeId)));
+}
+
+/** A comment can be changed or removed by whoever wrote it, and by a task admin. */
+export function canChangeComment(actor: Pick<TaskActor, "id">, comment: { kind: string; actorId: number | null }, manages: boolean): boolean {
+  return comment.kind === "COMMENT" && (manages || (comment.actorId !== null && comment.actorId === actor.id));
+}
+
 // ---- Due dates ---------------------------------------------------------------------
 
 export type DueState = "overdue" | "today" | "soon" | "later" | "none" | "done";

@@ -11,7 +11,10 @@ import type { BalanceRow, RequestFormOptions, RequestRow } from "@/lib/requests"
 import type { ApproverLevel } from "@/lib/approval-flow";
 import type { ApprovalParams, RequestTypeKey } from "@/lib/validations/requests";
 import { ApprovalsView } from "./approvals-view";
+import type { LeaveSummary } from "@/lib/leave-summary";
 import { BalanceCards } from "./balance-cards";
+import { leaveTakenText } from "./leave-taken";
+import { LeaveYearSelect } from "./leave-year-select";
 import { MyRequests } from "./my-requests";
 import { RecordRequestSheet } from "./record-request-sheet";
 import { RequestSheet } from "./request-sheet";
@@ -20,9 +23,12 @@ export interface RequestsViewProps {
   view: "approvals" | "mine";
   /** Approver who also has an employee record: both tabs */
   showTabs: boolean;
-  mine: { balances: BalanceRow[]; year: string; rows: RequestRow[]; options: RequestFormOptions } | null;
+  mine: { balances: BalanceRow[]; year: string; rows: RequestRow[]; options: RequestFormOptions; leave: LeaveSummary | null } | null;
   approvals: {
     rows: RequestRow[];
+    /** Leave taken (from the muster roll) / allocated / left this year, by employee id */
+    leave: Record<number, LeaveSummary>;
+    leaveYear: { year: number; years: number[] };
     openCount: number;
     params: ApprovalParams;
     employees: { id: number; name: string; code: string }[];
@@ -34,6 +40,8 @@ export interface RequestsViewProps {
     /** The approver's own employee record: never offered in "Record for employee" */
     selfEmployeeId: number | null;
   } | null;
+  /** Years the leave figures and balances can be shown for (newest first) */
+  leaveYears: number[];
   openNew: RequestTypeKey | null;
   /** First day for the request opened by ?new= (from a reminder) */
   openDate?: string;
@@ -41,7 +49,7 @@ export interface RequestsViewProps {
   recordFor: number | null;
 }
 
-export function RequestsView({ view, showTabs, mine, approvals, openNew, openDate, recordFor }: RequestsViewProps) {
+export function RequestsView({ view, showTabs, mine, approvals, leaveYears, openNew, openDate, recordFor }: RequestsViewProps) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -120,9 +128,17 @@ export function RequestsView({ view, showTabs, mine, approvals, openNew, openDat
       {view === "mine" && mine && (
         <>
           <section aria-labelledby="balance-heading" className="space-y-3">
-            <h3 id="balance-heading" className="text-title-3 text-ink tabular-nums">
-              Leave balance · {mine.year}
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 id="balance-heading" className="text-title-3 text-ink tabular-nums">
+                Leave balance · {mine.year}
+              </h3>
+              <LeaveYearSelect year={Number(mine.year)} years={leaveYears} />
+            </div>
+            {mine.leave && (
+              <p className="text-body text-ink-2 tabular-nums">
+                {leaveTakenText(mine.leave)} <span className="text-ink-3">(every leave day on your muster roll in {mine.year}, imported days included)</span>
+              </p>
+            )}
             <BalanceCards balances={mine.balances} />
           </section>
           <MyRequests rows={mine.rows} onNew={() => setSheetOpen(true)} />

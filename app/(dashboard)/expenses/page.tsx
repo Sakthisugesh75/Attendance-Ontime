@@ -3,7 +3,7 @@ import { EmptyState, PageHeader, Panel } from "@/components/layout/page-header";
 import { ExpensesView } from "@/components/expenses/expenses-view";
 import { approvalClaims, designationOptions, expenseCategories, isExpenseApprover, myClaims } from "@/lib/expenses";
 import { prisma } from "@/lib/prisma";
-import { hasPermission, requireUser } from "@/lib/session";
+import { hasPermission, requireUser, scopeEmployeeIds } from "@/lib/session";
 import { claimLimit, expenseListParams } from "@/lib/validations/expenses";
 
 export const metadata = { title: "Expenses" };
@@ -46,6 +46,22 @@ export default async function ExpensesPage({ searchParams }: { searchParams: Pro
     : [];
   const initialId = Number(sp.id);
 
+  // HR on the Approvals tab can record claims for people in reach and change any claim (not their own).
+  let admin: { employees: { id: number; name: string; code: string }[]; categories: { id: number; name: string; receiptRequired: boolean; limit: number | null }[] } | null = null;
+  if (manages && view === "approvals") {
+    const reach = await scopeEmployeeIds(user);
+    const people = await prisma.employee.findMany({
+      where: { deletedAt: null, ...(reach && { id: { in: reach } }), ...(user.employeeId && !user.isSuperAdmin && { NOT: { id: user.employeeId } }) },
+      select: { id: true, fullName: true, code: true },
+      orderBy: { fullName: "asc" },
+    });
+    admin = {
+      employees: people.map((e) => ({ id: e.id, name: e.fullName, code: e.code })),
+      // HR isn't held to the per-claim limits (they differ by designation), so none are shown here.
+      categories: categories.filter((c) => c.isActive).map((c) => ({ id: c.id, name: c.name, receiptRequired: c.receiptRequired, limit: null })),
+    };
+  }
+
   return (
     <ExpensesView
       view={view}
@@ -60,6 +76,7 @@ export default async function ExpensesPage({ searchParams }: { searchParams: Pro
       designations={designations ?? []}
       initialId={Number.isInteger(initialId) && initialId > 0 ? initialId : null}
       openNew={sp.new !== undefined && hasEmployee}
+      admin={admin}
     />
   );
 }

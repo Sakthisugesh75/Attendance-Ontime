@@ -42,7 +42,8 @@ export async function payslipsUsing(componentId: number): Promise<number> {
 
 export async function componentRows() {
   const rows = await prisma.payComponent.findMany({ orderBy: [{ isActive: "desc" }, { kind: "asc" }, { sortOrder: "asc" }, { id: "asc" }], include: { _count: { select: { lines: true } } } });
-  return rows.map((c) => ({ ...toCalcComponent(c), isActive: c.isActive, salaries: c._count.lines }));
+  const used = await Promise.all(rows.map((c) => payslipsUsing(c.id)));
+  return rows.map((c, i) => ({ ...toCalcComponent(c), isActive: c.isActive, salaries: c._count.lines, payslips: used[i] ?? 0 }));
 }
 export type ComponentRow = Awaited<ReturnType<typeof componentRows>>[number];
 
@@ -125,7 +126,7 @@ export async function salaryList(reach: number[] | null) {
 export type SalaryListRow = Awaited<ReturnType<typeof salaryList>>[number];
 
 /** One person's salary history (newest first) and bank details. */
-export async function employeePay(employeeId: number) {
+export async function employeePay(employeeId: number, { superAdmin = false } = {}) {
   const e = await prisma.employee.findFirst({
     where: { id: employeeId, deletedAt: null },
     select: {
@@ -163,8 +164,11 @@ export async function employeePay(employeeId: number) {
       note: s.note,
       by: s.createdByName,
       at: s.createdAt.toISOString(),
-      // A structure whose month is already in a locked payroll stays (it explains those payslips).
-      removable: !lastLocked || dbToYmd(s.effectiveFrom).slice(0, 7) > lastLocked.month,
+      // A structure whose month is already in a locked payroll stays (it explains those payslips),
+      // except for a Super Admin: locked payslips are copies and don't change.
+      removable: superAdmin || !lastLocked || dbToYmd(s.effectiveFrom).slice(0, 7) > lastLocked.month,
+      /** In a month that is already locked (removing it needs a Super Admin) */
+      locked: !!lastLocked && dbToYmd(s.effectiveFrom).slice(0, 7) <= lastLocked.month,
       lines: s.lines.map((l) => ({ componentId: l.componentId, name: l.component.name, code: l.component.code, kind: l.component.kind, amount: Number(l.amount) })),
     })),
   };
@@ -223,7 +227,12 @@ export async function runForMonth(month: string, reach: number[] | null) {
     locked: run.lockedAt ? { at: run.lockedAt.toISOString(), by: run.lockedByName ?? "" } : null,
     note: run.note,
     outside,
-    payslips: payslips.map((p) => ({ ...toPayslipView(p), notes: (p.details as { notes?: string[] } | null)?.notes ?? [], adjustable: !!(p.details as { calc?: unknown } | null)?.calc })),
+    payslips: payslips.map((p) => ({
+      ...toPayslipView(p),
+      notes: (p.details as { notes?: string[] } | null)?.notes ?? [],
+      /** Can be worked out again from its saved inputs (false once imported or edited by hand: adjustments then change the totals directly) */
+      recalculable: !!(p.details as { calc?: unknown } | null)?.calc,
+    })),
   };
 }
 export type RunView = NonNullable<Awaited<ReturnType<typeof runForMonth>>>;

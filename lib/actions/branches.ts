@@ -3,7 +3,11 @@
 import { Prisma, type Branch } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
+import { recomputeRange } from "@/lib/attendance/service";
 import { writeAudit } from "@/lib/audit";
+import { recountLeaves } from "@/lib/leave-recount";
+import { addDays, dbToYmd, istDate } from "@/lib/time";
+import { eachDate } from "@/lib/validations/requests";
 import { parseEntry, tidyEntries } from "@/lib/office-network";
 import { prisma } from "@/lib/prisma";
 import { actionUser, Forbidden } from "@/lib/session";
@@ -126,10 +130,14 @@ export async function setBranchActive(id: number, active: boolean): Promise<Bran
   });
 }
 
+/** Days are worked out again this far back after a branch's people move (older days stay as stored). */
+const RECOMPUTE_DAYS = 400;
+
 /**
- * Deletes a branch that nothing uses. A branch with staff, branch-only holidays or roles limited
- * to it can't be deleted: those holidays and roles would quietly start applying to every branch.
- * Past punches made there keep their times; only the branch label is cleared.
+ * Deletes a branch. Its people (current, former and removed) move to the main branch, holidays
+ * only for it are deleted, and shared holidays stop covering it; those people's days are worked
+ * out again. Past punches made there keep their times; only the branch label is cleared. A role
+ * limited to this branch alone still blocks the delete: without it the role would reach every branch.
  */
 export async function deleteBranch(id: number): Promise<BranchResult> {
   return guarded("deleteBranch", async () => {
@@ -138,24 +146,85 @@ export async function deleteBranch(id: number): Promise<BranchResult> {
     const b = await prisma.branch.findUnique({ where: { id } });
     if (!b) return fail("This branch no longer exists.");
     if (b.isMain) return fail("The main branch can't be deleted. Make another branch the main one first.");
-    const [u, formerStaff] = await Promise.all([usage(id), prisma.employee.count({ where: { branchId: id } })]);
-    const blockers = [
-      u.people && `${u.people} ${u.people === 1 ? "person belongs" : "people belong"} to it`,
-      !u.people && formerStaff && `${formerStaff} former or removed ${formerStaff === 1 ? "employee is" : "employees are"} recorded there`,
-      u.holidays && `${u.holidays} holiday${u.holidays === 1 ? " applies" : "s apply"} only to it`,
-      u.roles && `${u.roles} role${u.roles === 1 ? " is" : "s are"} limited to it`,
-    ].filter(Boolean);
-    if (blockers.length) return fail(`${b.name} can't be deleted: ${blockers.join(", ")}. Switch it off instead, or change those first.`);
-    await prisma.$transaction(async (tx) => {
-      // Clear everything pointing at it ourselves: not every MySQL install enforces the cascades.
-      await tx.employeePunchBranch.deleteMany({ where: { branchId: id } });
-      await tx.attendanceRecord.updateMany({ where: { punchInBranchId: id }, data: { punchInBranchId: null } });
-      await tx.attendanceRecord.updateMany({ where: { punchOutBranchId: id }, data: { punchOutBranchId: null } });
-      await tx.branch.delete({ where: { id } });
-      await writeAudit({ actorId: actor.id, action: "DELETE", entity: "Branch", entityId: id, before: snapshot(b) }, tx);
-    });
+    const main = await prisma.branch.findFirst({ where: { isMain: true }, select: { id: true, name: true } });
+    const roles = await prisma.accessRoleBranch.findMany({ where: { branchId: id }, select: { role: { select: { name: true, _count: { select: { branches: true } } } } } });
+    const onlyHere = roles.filter((r) => r.role._count.branches === 1).map((r) => r.role.name);
+    if (onlyHere.length) return fail(`${b.name} can't be deleted: ${onlyHere.join(", ")} ${onlyHere.length === 1 ? "is" : "are"} limited to it alone. Change ${onlyHere.length === 1 ? "that role" : "those roles"} in Access first.`);
+
+    const [staff, placed, links] = await Promise.all([
+      prisma.employee.findMany({ where: { branchId: id }, select: { id: true } }),
+      prisma.employeePlacement.findMany({ where: { branchId: id }, select: { employeeId: true } }),
+      prisma.holidayBranch.findMany({ where: { branchId: id }, select: { holidayId: true, holiday: { select: { date: true, name: true, _count: { select: { branches: true } } } } } }),
+    ]);
+    const employeeIds = [...new Set([...staff.map((e) => e.id), ...placed.map((p) => p.employeeId)])];
+    if (employeeIds.length && !main) return fail("Make another branch the main one first: this branch's people move there.");
+    const ownHolidays = links.filter((l) => l.holiday._count.branches === 1);
+
+    await prisma.$transaction(
+      async (tx) => {
+        if (main) {
+          await tx.employee.updateMany({ where: { branchId: id }, data: { branchId: main.id } });
+          await tx.employeePlacement.updateMany({ where: { branchId: id }, data: { branchId: main.id } });
+        }
+        // Clear everything pointing at it ourselves: not every MySQL install enforces the cascades.
+        await tx.holidayBranch.deleteMany({ where: { branchId: id } });
+        if (ownHolidays.length) await tx.holiday.deleteMany({ where: { id: { in: ownHolidays.map((l) => l.holidayId) } } });
+        await tx.accessRoleBranch.deleteMany({ where: { branchId: id } });
+        await tx.employeePunchBranch.deleteMany({ where: { branchId: id } });
+        await tx.officeNetworkSighting.deleteMany({ where: { branchId: id } });
+        await tx.attendanceRecord.updateMany({ where: { punchInBranchId: id }, data: { punchInBranchId: null } });
+        await tx.attendanceRecord.updateMany({ where: { punchOutBranchId: id }, data: { punchOutBranchId: null } });
+        await tx.branch.delete({ where: { id } });
+        await writeAudit(
+          {
+            actorId: actor.id,
+            action: "DELETE",
+            entity: "Branch",
+            entityId: id,
+            before: snapshot(b),
+            after: { movedTo: employeeIds.length ? main?.name : undefined, employees: employeeIds.length, holidaysDeleted: ownHolidays.map((l) => `${dbToYmd(l.holiday.date)} ${l.holiday.name}`), sharedHolidaysNarrowed: links.length - ownHolidays.length },
+          },
+          tx,
+        );
+      },
+      { timeout: 60_000 },
+    );
+
+    // Their holidays changed: work out their days again (locked payroll months stay as paid, unless a Super Admin did this).
+    if (employeeIds.length) {
+      const today = istDate();
+      const floor = addDays(today, -RECOMPUTE_DAYS);
+      const people = await prisma.employee.findMany({ where: { id: { in: employeeIds }, deletedAt: null }, select: { id: true, joiningDate: true, exitDate: true } });
+      const locked = actor.isSuperAdmin
+        ? new Set<string>()
+        : new Set(
+            (await prisma.payslip.findMany({ where: { employeeId: { in: employeeIds }, run: { status: "LOCKED", month: { gte: floor.slice(0, 7) } } }, select: { employeeId: true, run: { select: { month: true } } } })).map(
+              (p) => `${p.employeeId}:${p.run.month}`,
+            ),
+          );
+      for (const e of people) {
+        const joined = dbToYmd(e.joiningDate);
+        const exit = e.exitDate ? dbToYmd(e.exitDate) : today;
+        const end = exit < today ? exit : today;
+        for (let from = joined > floor ? joined : floor; from <= end; ) {
+          const monthEnd = addDays(`${addDays(`${from.slice(0, 7)}-28`, 4).slice(0, 7)}-01`, -1);
+          const to = monthEnd < end ? monthEnd : end;
+          if (!locked.has(`${e.id}:${from.slice(0, 7)}`)) await recomputeRange(e.id, from, to);
+          from = addDays(to, 1);
+        }
+      }
+      const dates = eachDate(floor, addDays(today, RECOMPUTE_DAYS));
+      let n = 0;
+      for (const e of people) n += await recountLeaves(dates, actor.id, "Branch deleted", e.id);
+      revalidatePath("/muster");
+      const parts = [`${b.name} deleted`, `${employeeIds.length} ${employeeIds.length === 1 ? "person moves" : "people move"} to ${main!.name}`];
+      if (ownHolidays.length) parts.push(`${ownHolidays.length} branch-only holiday${ownHolidays.length === 1 ? "" : "s"} removed`);
+      if (n) parts.push(`${n} approved leave${n === 1 ? "" : "s"} counted again`);
+      revalidate();
+      return { ok: true, message: parts.join(" · ") };
+    }
     revalidate();
-    return { ok: true, message: `${b.name} deleted` };
+    return { ok: true, message: `${b.name} deleted${ownHolidays.length ? ` · ${ownHolidays.length} branch-only holiday${ownHolidays.length === 1 ? "" : "s"} removed` : ""}` };
   });
 }
 

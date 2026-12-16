@@ -14,7 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Sheet, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
-import { createRequest, createRequestForEmployee } from "@/lib/actions/requests";
+import { createRequest, createRequestForEmployee, editRequest } from "@/lib/actions/requests";
 import type { RequestFormOptions } from "@/lib/requests";
 import { addDays, formatDate, istDate, monthLabel } from "@/lib/time";
 import { cn } from "@/lib/utils";
@@ -88,6 +88,23 @@ export interface BehalfMode {
   error: string;
 }
 
+/**
+ * "Edit" mode: an admin changes an existing request (any status). The type stays as it is; the
+ * figures in `options` leave the request's own days, caps and clashes out.
+ */
+export interface EditMode {
+  id: number;
+  values: RequestInput;
+  employeeName: string;
+  /** "Approved", "Rejected", …: approved requests are applied again on save */
+  statusLabel: string;
+  approved: boolean;
+  /** Pending or approved: it holds its dates, so clashes, balance and caps apply. A rejected or cancelled one doesn't. */
+  holdsDates: boolean;
+  hasAttachment: boolean;
+  onSaved: () => void;
+}
+
 export function RequestSheet({
   open,
   onOpenChange,
@@ -95,6 +112,7 @@ export function RequestSheet({
   initialType,
   initialDate,
   behalf,
+  edit,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -103,11 +121,15 @@ export function RequestSheet({
   initialType?: RequestTypeKey;
   initialDate?: string;
   behalf?: BehalfMode;
+  edit?: EditMode;
 }) {
   const router = useRouter();
   const [placeholder] = useState(() => emptyOptions(istDate()));
   const options = given ?? placeholder;
-  const who = behalf ? behalf.name : null;
+  const who = behalf ? behalf.name : edit ? edit.employeeName : null;
+  const editValues = edit?.values;
+  const [note, setNote] = useState("");
+  const [removeExisting, setRemoveExisting] = useState(false);
   const ready = !behalf || (!!behalf.employeeId && !!given && !behalf.loading);
   const [approveNow, setApproveNow] = useState(true);
   const [pending, start] = useTransition();
@@ -117,7 +139,7 @@ export function RequestSheet({
   const fileRef = useRef<HTMLInputElement>(null);
   const activeTab = useRef<HTMLButtonElement>(null);
 
-  const form = useForm<RequestInput>({ resolver: zodResolver(requestSchema), defaultValues: defaults(options, initialType, initialDate) });
+  const form = useForm<RequestInput>({ resolver: zodResolver(requestSchema), defaultValues: editValues ?? defaults(options, initialType, initialDate) });
   const { register, control, watch, setValue, getValues, formState } = form;
   const errors = formState.errors;
 
@@ -130,13 +152,15 @@ export function RequestSheet({
   });
   useEffect(() => {
     if (open) {
-      form.reset(defaults(resetOptions ?? optionsRef.current, initialType, initialDate));
+      form.reset(editValues ?? defaults(resetOptions ?? optionsRef.current, initialType, initialDate));
       setFormError("");
       setFile(null);
       setFileError("");
       setApproveNow(true);
+      setNote("");
+      setRemoveExisting(false);
     }
-  }, [open, resetOptions, initialType, initialDate, form]);
+  }, [open, resetOptions, initialType, initialDate, form, editValues]);
   const behalfMode = !!behalf;
   useEffect(() => {
     if (!behalfMode || !given) return;
@@ -255,11 +279,14 @@ export function RequestSheet({
     setFile(f);
   };
 
+  // A rejected or cancelled request being edited holds no dates: the live checks only inform.
+  const blocking = edit && !edit.holdsDates ? undefined : live.error;
+
   const onSubmit = form.handleSubmit((values) =>
     start(async () => {
       setFormError("");
       if (!ready) return setFormError("Pick the employee first.");
-      if (live.error) return setFormError(live.error);
+      if (blocking) return setFormError(blocking);
       const fd = new FormData();
       fd.set("payload", JSON.stringify(values));
       if (file && values.type === "LEAVE") fd.set("attachment", file);
@@ -267,7 +294,12 @@ export function RequestSheet({
         fd.set("employeeId", String(behalf.employeeId));
         fd.set("approve", approveNow ? "1" : "0");
       }
-      const res = behalf ? await createRequestForEmployee(fd) : await createRequest(fd);
+      if (edit) {
+        fd.set("id", String(edit.id));
+        fd.set("note", note);
+        if (removeExisting) fd.set("removeAttachment", "1");
+      }
+      const res = edit ? await editRequest(fd) : behalf ? await createRequestForEmployee(fd) : await createRequest(fd);
       if (!res.ok) {
         if (res.field && res.field in values) form.setError(res.field as FieldPath<RequestInput>, { message: res.error });
         else if (res.field === "attachment") setFileError(res.error);
@@ -277,6 +309,7 @@ export function RequestSheet({
       toast.success(res.message);
       if (res.warning) toast.warning(res.warning);
       onOpenChange(false);
+      edit?.onSaved();
       router.refresh();
     }),
   );
@@ -297,17 +330,21 @@ export function RequestSheet({
       <DrawerContent
         size="form"
         onOpenAutoFocus={(e) => {
+          if (edit) return;
           e.preventDefault();
           activeTab.current?.focus({ preventScroll: true });
           activeTab.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
         }}
       >
         <SheetHeader className={drawerHeader}>
-          <SheetTitle className={drawerTitle}>{behalf ? "Record for employee" : "New request"}</SheetTitle>
-          <SheetDescription className={drawerDescription}>{behalf ? speakAbout(TYPE_HINT[type], who ?? "the employee") : TYPE_HINT[type]}</SheetDescription>
+          <SheetTitle className={drawerTitle}>{edit ? `Edit ${REQUEST_TYPE_META[type].label.toLowerCase()} request` : behalf ? "Record for employee" : "New request"}</SheetTitle>
+          <SheetDescription className={drawerDescription}>
+            {edit ? `${edit.employeeName} · ${edit.statusLabel}` : behalf ? speakAbout(TYPE_HINT[type], who ?? "the employee") : TYPE_HINT[type]}
+          </SheetDescription>
         </SheetHeader>
 
-        <div className="shrink-0 border-b border-line">
+        {/* The type of an existing request stays as it is, so editing shows no type tabs. */}
+        <div className={cn("shrink-0 border-b border-line", edit && "hidden")}>
           <div className="flex gap-1 overflow-x-auto px-2 [scrollbar-width:none] sm:px-3" role="tablist" aria-label="Request type">
             {REQUEST_TYPES.map((t) => {
               const active = t === type;
@@ -468,6 +505,26 @@ export function RequestSheet({
                 <Label htmlFor="attachment">
                   Attachment <span className="font-normal text-ink-3">(optional)</span>
                 </Label>
+                {edit?.hasAttachment && !file && (
+                  <div className="flex min-h-12 items-center gap-2 rounded-md border border-line bg-surface py-1 pr-1 pl-3 text-body md:min-h-10">
+                    <Paperclip aria-hidden className="size-4 shrink-0 text-ink-3" />
+                    <span className={cn("min-w-0 flex-1 truncate", removeExisting ? "text-ink-3 line-through" : "text-ink")}>Current attachment</span>
+                    {removeExisting ? (
+                      <Button type="button" variant="ghost" size="sm" onClick={() => setRemoveExisting(false)}>
+                        Keep it
+                      </Button>
+                    ) : (
+                      <>
+                        <a href={`/api/requests/${edit.id}/attachment`} target="_blank" rel="noopener" className="text-caption text-brand-ink hover:underline">
+                          View
+                        </a>
+                        <Button type="button" variant="ghost" size="icon" aria-label="Remove the current attachment" onClick={() => setRemoveExisting(true)}>
+                          <X />
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                )}
                 {file ? (
                   <div className="flex min-h-12 items-center gap-2 rounded-md border border-line bg-surface py-1 pr-1 pl-3 text-body md:min-h-10">
                     <Paperclip aria-hidden className="size-4 shrink-0 text-ink-3" />
@@ -489,7 +546,9 @@ export function RequestSheet({
                 ) : (
                   <Input id="attachment" ref={fileRef} type="file" accept="application/pdf,image/jpeg,image/png" onChange={(e) => onPickFile(e.target.files?.[0] ?? null)} className="text-body file:mr-3 file:text-label file:text-brand-ink" />
                 )}
-                <p className="text-caption text-ink-3">Medical certificate or similar. PDF, JPG or PNG, up to 5 MB.</p>
+                <p className="text-caption text-ink-3">
+                  {edit?.hasAttachment ? "A new file replaces the current one. " : ""}Medical certificate or similar. PDF, JPG or PNG, up to 5 MB.
+                </p>
                 {err(fileError)}
               </div>
             )}
@@ -543,13 +602,33 @@ export function RequestSheet({
                   {live.warning}
                 </p>
               )}
-              {live.error && (
-                <p role="alert" className="mt-3 flex gap-2 rounded-md bg-danger-subtle px-3 py-2 text-caption text-danger">
-                  <CircleAlert aria-hidden className="mt-px size-3.5 shrink-0" />
-                  {live.error}
-                </p>
-              )}
+              {live.error &&
+                (blocking ? (
+                  <p role="alert" className="mt-3 flex gap-2 rounded-md bg-danger-subtle px-3 py-2 text-caption text-danger">
+                    <CircleAlert aria-hidden className="mt-px size-3.5 shrink-0" />
+                    {live.error}
+                  </p>
+                ) : (
+                  <p className="mt-3 flex gap-2 rounded-md bg-st-late-tint px-3 py-2 text-caption text-st-late-fg">
+                    <TriangleAlert aria-hidden className="mt-px size-3.5 shrink-0" />
+                    {live.error} This is checked again if the request is reopened.
+                  </p>
+                ))}
             </div>
+
+            {edit && (
+              <div className="space-y-2">
+                <Label htmlFor="edit-note">
+                  Note for the record <span className="font-normal text-ink-3">(optional)</span>
+                </Label>
+                <Textarea id="edit-note" rows={2} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Why it changed. Kept in the audit log and sent to the employee." />
+                {edit.approved && (
+                  <p className="text-caption text-ink-3">
+                    This request is approved. Saving takes the old details back and applies the new ones{type === "LEAVE" ? ", so the leave balance follows" : type === "REGULARIZATION" ? " to the day's punches" : ""}.
+                  </p>
+                )}
+              </div>
+            )}
 
             {behalf && (
               <label htmlFor="approve-now" className="flex cursor-pointer items-start gap-3 rounded-lg border border-line bg-surface px-4 py-3 transition-colors has-data-[state=checked]:border-brand has-data-[state=checked]:bg-brand-subtle">
@@ -565,7 +644,7 @@ export function RequestSheet({
             </>
           )}
 
-          {formError && formError !== live.error && (
+          {formError && formError !== blocking && (
             <p role="alert" className="flex gap-2 rounded-md bg-danger-subtle px-3 py-2.5 text-body text-danger">
               <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
               {formError}
@@ -577,9 +656,9 @@ export function RequestSheet({
           <Button type="button" variant="outline" className="max-md:h-12 max-md:flex-1" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button type="submit" form="request-form" className="max-md:h-12 max-md:flex-1" disabled={pending || !ready || !!live.error} aria-busy={pending}>
+          <Button type="submit" form="request-form" className="max-md:h-12 max-md:flex-1" disabled={pending || !ready || !!blocking} aria-busy={pending}>
             {pending && <Loader2 className="animate-spin" />}
-            {behalf ? (approveNow ? "Record & approve" : "Record request") : "Send request"}
+            {edit ? "Save changes" : behalf ? (approveNow ? "Record & approve" : "Record request") : "Send request"}
           </Button>
         </SheetFooter>
       </DrawerContent>

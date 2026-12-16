@@ -1,13 +1,38 @@
 import { BellOff } from "lucide-react";
 import { EmptyState, PageHeader, Panel } from "@/components/layout/page-header";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/session";
+import { NotificationsAdmin } from "@/components/notifications/notifications-admin";
+import { hasPermission, requireUser } from "@/lib/session";
 import { addDays, formatDate, formatTime, istDate } from "@/lib/time";
 import { MarkAllReadButton, NotificationsList, NotificationsPager, type NotificationGroup } from "./notifications-list";
 
 export const metadata = { title: "Notifications" };
 
 const PAGE_SIZE = 25;
+
+/** Admins' "Manage notifications" panel: people who have notifications, and the picked person's latest. */
+async function adminData(personId: number) {
+  const [counts, total] = await Promise.all([prisma.notification.groupBy({ by: ["userId"], _count: { _all: true } }), prisma.notification.count()]);
+  const users = await prisma.user.findMany({
+    where: { id: { in: counts.map((c) => c.userId) } },
+    select: { id: true, name: true, email: true, employee: { select: { fullName: true } } },
+  });
+  const countOf = new Map(counts.map((c) => [c.userId, c._count._all]));
+  const people = users
+    .map((u) => ({ id: u.id, name: u.employee?.fullName || u.name || u.email || `User ${u.id}`, count: countOf.get(u.id) ?? 0 }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const person = people.find((p) => p.id === personId) ?? null;
+  const items = person
+    ? (await prisma.notification.findMany({ where: { userId: person.id }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 20 })).map((n) => ({
+        id: n.id,
+        title: n.title,
+        body: n.body,
+        when: `${formatDate(istDate(n.createdAt))}, ${formatTime(n.createdAt)}`,
+        read: n.readAt !== null,
+      }))
+    : [];
+  return { people, total, person, items };
+}
 
 export default async function NotificationsPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const user = await requireUser();
@@ -39,6 +64,8 @@ export default async function NotificationsPage({ searchParams }: { searchParams
     g.items.push({ id: n.id, title: n.title, body: n.body, link: n.link, read: n.readAt !== null, when: formatTime(n.createdAt) });
   }
 
+  const admin = hasPermission(user, "settings.manage") ? await adminData(Number(sp.person)) : null;
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -46,6 +73,7 @@ export default async function NotificationsPage({ searchParams }: { searchParams
         description={total ? `${total} in total · ${unread ? `${unread} unread` : "all read"}` : "Approvals, reminders and daily summaries land here."}
         actions={unread > 0 ? <MarkAllReadButton /> : undefined}
       />
+      {admin && <NotificationsAdmin {...admin} />}
       <Panel bodyClassName="p-0">
         {total === 0 ? (
           <EmptyState icon={BellOff} art="bell" title="No notifications yet">

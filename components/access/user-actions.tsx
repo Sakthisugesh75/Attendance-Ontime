@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, Ban, CircleAlert, KeyRound, Loader2, LogOut, MoreHorizontal, ShieldCheck, ShieldOff, Smartphone, Unlock, UserCheck } from "lucide-react";
+import { Activity, Ban, CircleAlert, KeyRound, Loader2, LogOut, MoreHorizontal, Pencil, ShieldCheck, ShieldOff, Smartphone, Trash2, Unlock, UserCheck } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
@@ -19,9 +19,10 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { changeUserRole, resetUserPassword, resetUserPhone, resetUserTwoStep, setUserActive, signOutEverywhere, unlockUser, type AccessResult } from "@/lib/actions/access";
+import { changeUserRole, deleteUser, resetUserPassword, resetUserPhone, resetUserTwoStep, setUserActive, signOutEverywhere, unlockUser, type AccessResult } from "@/lib/actions/access";
 import type { RoleOption } from "@/lib/access/queries";
 import { userActionError, type SignInStatus, type UserOp } from "@/lib/validations/access";
+import { UserAccountSheet } from "./user-account-sheet";
 
 export interface ActionTarget {
   id: number;
@@ -34,24 +35,38 @@ export interface ActionTarget {
   phones?: string[];
   /** Two-step sign-in is on */
   twoStep?: boolean;
+  /** Sign-in details, for the edit sheet */
+  email?: string | null;
+  phone?: string | null;
+  username?: string | null;
+  employeeId?: number | null;
+  code?: string | null;
 }
 
 export interface ActionActor {
   id: number;
   isSuperAdmin: boolean;
+  /** Active Super Admin accounts right now, so the UI can explain "the last one can't go" (the server re-checks) */
+  activeSuperAdmins?: number;
 }
 
-type Confirm = "disable" | "enable" | "unlock" | "reset" | "signout" | "phone" | "twostep";
+type Confirm = "disable" | "enable" | "unlock" | "reset" | "signout" | "phone" | "twostep" | "delete";
 
 /**
  * Why `op` is unavailable in the UI, or null. Mirrors the server rules; the actions re-check
  * everything (including "at least one active Super Admin", which needs a live count).
  */
 export function blockedReason(actor: ActionActor, target: ActionTarget, op: UserOp, newRoleIsSuperAdmin?: boolean) {
-  return userActionError(actor, target, op, { activeSuperAdmins: Number.POSITIVE_INFINITY, newRoleIsSuperAdmin });
+  return userActionError(actor, target, op, { activeSuperAdmins: actor.activeSuperAdmins ?? Number.POSITIVE_INFINITY, newRoleIsSuperAdmin });
 }
 
 const COPY: Record<Confirm, { title: (n: string) => string; body: string; cta: string; destructive: boolean }> = {
+  delete: {
+    title: (n) => `Delete ${n}'s sign-in account?`,
+    body: "They can't sign in any more and this can't be undone. An employee record, attendance and requests stay; HR can give them a new login later. Imports and announcements they made move to you, and their past audit log entries stay without their name (this deletion is logged with it).",
+    cta: "Delete account",
+    destructive: true,
+  },
   twostep: {
     title: (n) => `Turn off two-step sign-in for ${n}?`,
     body: "Use this only when they've lost the phone with their authenticator app and their recovery codes. Their password alone will sign them in until they turn it on again themselves.",
@@ -92,6 +107,7 @@ export function UserActions({
   roles,
   showActivityLink = true,
   layout = "menu",
+  afterDeleteHref,
 }: {
   user: ActionTarget;
   actor: ActionActor;
@@ -99,22 +115,36 @@ export function UserActions({
   showActivityLink?: boolean;
   /** "menu": a ⋯ button (tables); "bar": visible buttons + menu (profile header) */
   layout?: "menu" | "bar";
+  /** Where to go once the account is deleted (the profile page itself is gone) */
+  afterDeleteHref?: string;
 }) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [roleOpen, setRoleOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
   const [temp, setTemp] = useState<string | null>(null);
   const [error, setError] = useState("");
 
   const self = actor.id === user.id;
   const can = (op: UserOp) => !blockedReason(actor, user, op);
   const roleBlocked = blockedReason(actor, user, "role");
+  const editBlocked = blockedReason(actor, user, "edit");
+  const deleteBlocked = blockedReason(actor, user, "delete");
 
   const run = (c: Confirm) =>
     start(async () => {
       setError("");
       let res: AccessResult;
+      if (c === "delete") {
+        res = await deleteUser(user.id);
+        if (!res.ok) return setError(res.error);
+        setConfirm(null);
+        toast.success(res.message);
+        if (afterDeleteHref) router.replace(afterDeleteHref);
+        else router.refresh();
+        return;
+      }
       if (c === "disable" || c === "enable") res = await setUserActive(user.id, c === "enable");
       else if (c === "unlock") res = await unlockUser(user.id);
       else if (c === "reset") res = await resetUserPassword(user.id);
@@ -133,6 +163,9 @@ export function UserActions({
   const items = (
     <>
       <DropdownMenuLabel className="truncate text-caption text-ink-3">{user.name}</DropdownMenuLabel>
+      <DropdownMenuItem disabled={!!editBlocked} onSelect={() => setEditOpen(true)}>
+        <Pencil /> Edit account
+      </DropdownMenuItem>
       <DropdownMenuItem disabled={!!roleBlocked} onSelect={() => setRoleOpen(true)}>
         <ShieldCheck /> Change role
       </DropdownMenuItem>
@@ -176,11 +209,17 @@ export function UserActions({
           </DropdownMenuItem>
         </>
       )}
-      {(self || (user.isSuperAdmin && !actor.isSuperAdmin)) && (
+      <DropdownMenuSeparator />
+      <DropdownMenuItem variant="destructive" disabled={!!deleteBlocked} onSelect={() => setConfirm("delete")}>
+        <Trash2 /> Delete account
+      </DropdownMenuItem>
+      {user.isSuperAdmin && !actor.isSuperAdmin ? (
+        <p className="max-w-56 px-2 py-1.5 text-caption text-ink-3">Only a Super Admin can change a Super Admin&apos;s account.</p>
+      ) : deleteBlocked ? (
         <p className="max-w-56 px-2 py-1.5 text-caption text-ink-3">
-          {self ? "You can't change your own role, disable or sign yourself out." : "Only a Super Admin can change a Super Admin's account."}
+          {self ? "You're the only active Super Admin, so you can't disable, demote or delete your own account. Make someone else a Super Admin first." : deleteBlocked}
         </p>
-      )}
+      ) : null}
     </>
   );
 
@@ -190,6 +229,9 @@ export function UserActions({
     <>
       {layout === "bar" ? (
         <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" disabled={!!editBlocked} onClick={() => setEditOpen(true)}>
+            <Pencil /> Edit account
+          </Button>
           <Button variant="outline" disabled={!!roleBlocked} onClick={() => setRoleOpen(true)}>
             <ShieldCheck /> Change role
           </Button>
@@ -253,6 +295,25 @@ export function UserActions({
       </AlertDialog>
 
       <ChangeRoleDialog open={roleOpen} onOpenChange={setRoleOpen} user={user} actor={actor} roles={roles} />
+
+      <UserAccountSheet
+        open={editOpen}
+        onOpenChange={setEditOpen}
+        user={{
+          id: user.id,
+          name: user.name,
+          email: user.email ?? null,
+          phone: user.phone ?? null,
+          username: user.username ?? null,
+          roleId: user.roleId,
+          isActive: user.isActive,
+          isSuperAdmin: user.isSuperAdmin,
+          employeeId: user.employeeId ?? null,
+          code: user.code,
+        }}
+        roles={roles}
+        actor={actor}
+      />
 
       <TempPasswordDialog
         password={temp}

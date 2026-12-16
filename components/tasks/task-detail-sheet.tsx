@@ -22,7 +22,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Sheet, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
-import { commentTask, deleteTask, moveTask } from "@/lib/actions/tasks";
+import { commentTask, deleteTask, deleteTaskComment, editTaskComment, moveTask } from "@/lib/actions/tasks";
 import { taskStageMoment, type Moment } from "@/lib/moments";
 import type { TaskDetail, TaskRow, TaskSetup } from "@/lib/tasks/queries";
 import { formatDate, formatTime, istDate } from "@/lib/time";
@@ -73,10 +73,15 @@ export function TaskDetailSheet({
   const [error, setError] = useState("");
   const [pending, start] = useTransition();
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [draft, setDraft] = useState("");
+  const [deletingComment, setDeletingComment] = useState<TaskActivityRow | null>(null);
 
   useEffect(() => {
     setComment("");
     setError("");
+    setEditingId(null);
+    setDeletingComment(null);
   }, [task?.id]);
 
   if (!task) return <Sheet open={false} />;
@@ -179,10 +184,41 @@ export function TaskDetailSheet({
                   a.kind === "COMMENT" ? (
                     <li key={a.id} className="relative">
                       <MessageSquare aria-hidden className="absolute top-0.5 -left-[23px] size-3.5 bg-raised text-ink-3" />
-                      <p className="text-caption text-ink-3 tabular-nums">
-                        <span className="font-medium text-ink">{a.actorName}</span> · {when(a.at)}
-                      </p>
-                      <p className="mt-1 rounded-lg bg-glass px-3 py-2 text-body break-words whitespace-pre-line text-ink">{a.body}</p>
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="text-caption text-ink-3 tabular-nums">
+                          <span className="font-medium text-ink">{a.actorName}</span> · {when(a.at)}
+                          {a.edited && " · edited"}
+                        </p>
+                        {a.canChange && editingId !== a.id && (
+                          <span className="-mt-1.5 flex shrink-0">
+                            <Button variant="ghost" size="icon-sm" aria-label={`Edit the comment from ${a.actorName}`} disabled={pending} onClick={() => (setEditingId(a.id), setDraft(a.body ?? ""))}>
+                              <Pencil />
+                            </Button>
+                            <Button variant="ghost" size="icon-sm" className="text-danger" aria-label={`Delete the comment from ${a.actorName}`} disabled={pending} onClick={() => setDeletingComment(a)}>
+                              <Trash2 />
+                            </Button>
+                          </span>
+                        )}
+                      </div>
+                      {editingId === a.id ? (
+                        <div className="mt-1 space-y-2">
+                          <Label htmlFor={`comment-edit-${a.id}`} className="sr-only">
+                            Edit comment
+                          </Label>
+                          <Textarea id={`comment-edit-${a.id}`} rows={3} maxLength={2000} value={draft} onChange={(e) => setDraft(e.target.value)} />
+                          <div className="flex gap-2">
+                            <Button variant="ghost" size="sm" disabled={pending} onClick={() => setEditingId(null)}>
+                              Cancel
+                            </Button>
+                            <Button variant="outline" size="sm" disabled={pending || !draft.trim()} aria-busy={pending || undefined} onClick={() => run(() => editTaskComment(a.id, draft), () => setEditingId(null))}>
+                              {pending && <Loader2 className="animate-spin" />}
+                              Save comment
+                            </Button>
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="mt-1 rounded-lg bg-glass px-3 py-2 text-body break-words whitespace-pre-line text-ink">{a.body}</p>
+                      )}
                     </li>
                   ) : (
                     <li key={a.id} className="relative">
@@ -238,7 +274,7 @@ export function TaskDetailSheet({
           <AlertDialogHeader>
             <AlertDialogTitle>Delete this task?</AlertDialogTitle>
             <AlertDialogDescription>
-              &ldquo;{task.title}&rdquo; disappears for everyone, including {task.assignee.name}. The audit log keeps a record.
+              &ldquo;{task.title}&rdquo; disappears for everyone, including {task.assignee.name}. A task admin can bring it back from the Deleted tab.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -259,6 +295,33 @@ export function TaskDetailSheet({
             >
               {pending && <Loader2 className="animate-spin" />}
               Delete task
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={!!deletingComment} onOpenChange={(o) => !o && !pending && setDeletingComment(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this comment?</AlertDialogTitle>
+            <AlertDialogDescription>The comment from {deletingComment?.actorName} is removed for everyone. The audit log keeps a copy.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={pending}>Keep it</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={pending}
+              className="bg-danger text-on-brand hover:bg-danger/90"
+              onClick={(e) => {
+                e.preventDefault();
+                if (!deletingComment) return;
+                run(
+                  () => deleteTaskComment(deletingComment.id),
+                  () => setDeletingComment(null),
+                );
+              }}
+            >
+              {pending && <Loader2 className="animate-spin" />}
+              Delete comment
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

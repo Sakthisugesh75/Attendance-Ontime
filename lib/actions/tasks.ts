@@ -9,7 +9,7 @@ import { prisma } from "@/lib/prisma";
 import { actionUser, Forbidden, hasPermission, type SessionUser } from "@/lib/session";
 import { assignContext, ensureTaskDefaults, type AssignContext } from "@/lib/tasks/queries";
 import { giveRecurringTasks } from "@/lib/tasks/recurring";
-import { canAssignTo, nextOccurrence, taskRights } from "@/lib/tasks/rules";
+import { canAssignTo, canChangeComment, managesTask, nextOccurrence, taskRights } from "@/lib/tasks/rules";
 import { dbToYmd, formatDate, istDate, ymdToDb } from "@/lib/time";
 import {
   checkFieldValues,
@@ -280,6 +280,105 @@ export async function deleteTask(id: number): Promise<TaskResult> {
       await writeAudit({ actorId: actor.id, action: "DELETE", entity: "Task", entityId: id, before: { title: task.title, assignee: task.assignee.fullName, stage: task.stage.name } }, tx);
     });
     return done("Task deleted");
+  });
+}
+
+// ---- Deleted tasks and comments (task admins) -------------------------------------------
+
+/** A deleted task the actor manages (Super Admin, or tasks.manage with the assignee in reach). */
+async function deletedTask(actor: SessionUser, id: number) {
+  idSchema.parse(id);
+  const task = await prisma.task.findFirst({ where: { id, deletedAt: { not: null } }, include: { stage: true, assignee: { select: { fullName: true, deletedAt: true } } } });
+  if (!task) throw new Forbidden("This task isn't in the deleted list any more. Refresh to see it.");
+  const ctx = await assignContext(actor);
+  if (!managesTask(actor, task, ctx)) throw new Forbidden("You can't manage this task.");
+  return task;
+}
+
+/** Brings a deleted task back, as it was. */
+export async function restoreTask(id: number): Promise<TaskResult> {
+  return guarded("restoreTask", async () => {
+    const actor = await actionUser();
+    const task = await deletedTask(actor, id);
+    await prisma.$transaction(async (tx) => {
+      const r = await tx.task.updateMany({ where: { id, deletedAt: { not: null } }, data: { deletedAt: null } });
+      if (!r.count) throw new Forbidden("This task was restored a moment ago. Refresh to see it.");
+      await tx.taskActivity.create({ data: { taskId: id, kind: "EDIT", actorId: actor.id, actorName: actor.name, meta: { fields: ["restored it"] } } });
+      await writeAudit({ actorId: actor.id, action: "RESTORE", entity: "Task", entityId: id, before: { deletedAt: task.deletedAt }, after: { title: task.title, assignee: task.assignee.fullName, stage: task.stage.name } }, tx);
+    });
+    return done(`"${task.title}" is back${task.assignee.deletedAt ? `. ${task.assignee.fullName} has left, so give it to someone else.` : ""}`, id);
+  });
+}
+
+/** Removes a deleted task for good, with its comments and history (the audit log keeps a copy). */
+export async function purgeTask(id: number, reason = ""): Promise<TaskResult> {
+  return guarded("purgeTask", async () => {
+    const actor = await actionUser();
+    const why = z.string().trim().max(500, "Keep the reason under 500 characters").parse(reason);
+    const task = await deletedTask(actor, id);
+    const comments = await prisma.taskActivity.findMany({ where: { taskId: id, kind: "COMMENT" }, select: { actorName: true, body: true, createdAt: true } });
+    await prisma.$transaction(async (tx) => {
+      await tx.task.delete({ where: { id } });
+      await writeAudit(
+        {
+          actorId: actor.id,
+          action: "PURGE",
+          entity: "Task",
+          entityId: id,
+          before: {
+            title: task.title,
+            description: task.description,
+            assignee: task.assignee.fullName,
+            stage: task.stage.name,
+            createdBy: task.createdByName,
+            dueDate: task.dueDate ? dbToYmd(task.dueDate) : null,
+            values: parseValues(task.values),
+            comments: comments.map((c) => ({ by: c.actorName, at: c.createdAt, body: c.body })),
+          },
+          reason: why || null,
+        },
+        tx,
+      );
+    });
+    return done(`"${task.title}" deleted for good`);
+  });
+}
+
+/** A comment the actor may change: their own, or any on a task they manage. */
+async function ownComment(actor: SessionUser, activityId: number) {
+  idSchema.parse(activityId);
+  const a = await prisma.taskActivity.findUnique({ where: { id: activityId }, include: { task: { select: { id: true, title: true, assigneeId: true, createdById: true, deletedAt: true } } } });
+  if (!a || a.kind !== "COMMENT" || a.task.deletedAt) throw new Forbidden("This comment no longer exists. Refresh to see the task.");
+  const ctx = await assignContext(actor);
+  if (!canChangeComment(actor, a, managesTask(actor, a.task, ctx))) throw new Forbidden("Only the person who wrote it, or a task admin, can change this comment.");
+  return a;
+}
+
+export async function editTaskComment(activityId: number, body: string): Promise<TaskResult> {
+  return guarded("editTaskComment", async () => {
+    const actor = await actionUser();
+    const parsed = commentSchema.safeParse(body);
+    if (!parsed.success) return fail(parsed.error.issues[0]!.message, "comment");
+    const a = await ownComment(actor, activityId);
+    if (a.body === parsed.data) return done("Nothing to save", a.taskId);
+    const meta = { ...((a.meta ?? {}) as Record<string, unknown>), editedAt: new Date().toISOString(), editedBy: actor.name };
+    await prisma.$transaction(async (tx) => {
+      await tx.taskActivity.update({ where: { id: a.id }, data: { body: parsed.data, meta } });
+      await writeAudit({ actorId: actor.id, action: "TASK_COMMENT_EDIT", entity: "Task", entityId: a.taskId, before: { commentId: a.id, by: a.actorName, comment: a.body }, after: { comment: parsed.data } }, tx);
+    });
+    return done("Comment saved", a.taskId);
+  });
+}
+
+export async function deleteTaskComment(activityId: number): Promise<TaskResult> {
+  return guarded("deleteTaskComment", async () => {
+    const actor = await actionUser();
+    const a = await ownComment(actor, activityId);
+    await prisma.$transaction(async (tx) => {
+      await tx.taskActivity.delete({ where: { id: a.id } });
+      await writeAudit({ actorId: actor.id, action: "TASK_COMMENT_DELETE", entity: "Task", entityId: a.taskId, before: { commentId: a.id, by: a.actorName, at: a.createdAt, comment: a.body } }, tx);
+    });
+    return done("Comment deleted", a.taskId);
   });
 }
 

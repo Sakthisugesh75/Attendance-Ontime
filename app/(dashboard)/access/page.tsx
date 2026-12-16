@@ -34,6 +34,6 @@ export default async function AccessPage({ searchParams }: { searchParams: Promi
 }
 
 async function UsersTab({ params, actor, reach }: { params: ReturnType<typeof parseAccessParams>; actor: { id: number; isSuperAdmin: boolean }; reach: number[] | null }) {
-  const [list, roles] = await Promise.all([listAccessUsers(params, reach), roleOptions()]);
-  return <UsersView list={list} roles={roles} params={params} actor={actor} />;
+  const [list, roles, activeSuperAdmins] = await Promise.all([listAccessUsers(params, reach), roleOptions(), prisma.user.count({ where: { role: "SUPER_ADMIN", isActive: true } })]);
+  return <UsersView list={list} roles={roles} params={params} actor={{ id: actor.id, isSuperAdmin: actor.isSuperAdmin, activeSuperAdmins }} />;
 }

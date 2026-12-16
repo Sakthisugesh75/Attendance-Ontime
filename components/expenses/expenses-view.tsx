@@ -1,7 +1,7 @@
 "use client";
 
 import { LiveRefresh } from "@/components/layout/live-refresh";
-import { Banknote, Download, Loader2, Paperclip, Plus, Receipt } from "lucide-react";
+import { Banknote, CircleAlert, Download, Loader2, MoreHorizontal, Paperclip, Pencil, Plus, Receipt, RotateCcw, Trash2, Undo2 } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useMemo, useState, useTransition } from "react";
 import { toast } from "sonner";
@@ -10,12 +10,15 @@ import * as T from "@/components/reports/table-styles";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import type { EntryEmployee } from "@/components/requests/employee-combobox";
+import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { markClaimsPaid } from "@/lib/actions/expenses";
+import { deleteClaim, markClaimsPaid, reopenClaim, unpayClaim } from "@/lib/actions/expenses";
 import type { CategoryRow, ClaimRow } from "@/lib/expenses";
 import { formatDate, istDate, monthLabel } from "@/lib/time";
 import { cn } from "@/lib/utils";
@@ -60,7 +63,10 @@ export function ExpensesView({
   designations,
   initialId,
   openNew,
+  admin,
 }: {
+  /** expenses.manage on the Approvals tab: record, edit, reopen, un-pay and delete claims */
+  admin?: { employees: EntryEmployee[]; categories: ClaimCategory[] } | null;
   view: View;
   tabs: View[];
   params: ExpenseListParams;
@@ -84,6 +90,22 @@ export function ExpensesView({
   const detail = rows.find((r) => r.id === detailId) ?? null;
   const [selected, setSelected] = useState<number[]>([]);
   const [payOpen, setPayOpen] = useState(false);
+  const [recordOpen, setRecordOpen] = useState(false);
+  const [editClaimRow, setEditClaimRow] = useState<ClaimRow | null>(null);
+  const [editOpen, setEditOpen] = useState(false);
+  const [confirm, setConfirm] = useState<{ action: ClaimAction; claim: ClaimRow } | null>(null);
+  const manage = view === "approvals" && !!admin;
+  const rowMenu = (r: ClaimRow) =>
+    manage ? (
+      <ClaimRowMenu
+        claim={r}
+        onEdit={() => {
+          setEditClaimRow(r);
+          setEditOpen(true);
+        }}
+        onAction={(action) => setConfirm({ action, claim: r })}
+      />
+    ) : null;
 
   const go = (patch: Record<string, string | undefined>) => {
     const next = new URLSearchParams(searchParams.toString());
@@ -169,6 +191,11 @@ export function ExpensesView({
               </SelectContent>
             </Select>
             <div className="ml-auto flex flex-wrap gap-2">
+              {manage && (
+                <Button variant="outline" size="sm" onClick={() => setRecordOpen(true)}>
+                  <Plus /> Record claim
+                </Button>
+              )}
               {view === "approvals" && canPay && (
                 <Button variant="outline" size="sm" asChild>
                   <a href={`/api/export/expenses?${new URLSearchParams({ status: params.status, ...(params.month && { month: params.month }) })}`}>
@@ -221,11 +248,16 @@ export function ExpensesView({
                     <TableHead className={T.th}>What for</TableHead>
                     <TableHead className={cn(T.th, "text-right")}>Amount</TableHead>
                     <TableHead className={T.th}>Status</TableHead>
+                    {manage && (
+                      <TableHead className={cn(T.th, "w-12")}>
+                        <span className="sr-only">Actions</span>
+                      </TableHead>
+                    )}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {rows.map((r) => (
-                    <TableRow key={r.id} className={cn(T.row, "cursor-pointer")} data-state={selected.includes(r.id) ? "selected" : undefined} onClick={(e) => !(e.target as HTMLElement).closest("button,a,[role=checkbox]") && setDetailId(r.id)}>
+                    <TableRow key={r.id} className={cn(T.row, "cursor-pointer")} data-state={selected.includes(r.id) ? "selected" : undefined} onClick={(e) => !(e.target as HTMLElement).closest("button,a,[role=checkbox],[role=menuitem],[role=menu]") && setDetailId(r.id)}>
                       {view === "approvals" && canPay && (
                         <TableCell className={cn(T.td, "w-10")}>
                           {r.status === "APPROVED" && (
@@ -265,6 +297,7 @@ export function ExpensesView({
                           )}
                         </span>
                       </TableCell>
+                      {manage && <TableCell className={cn(T.td, "w-12 text-right")}>{rowMenu(r)}</TableCell>}
                     </TableRow>
                   ))}
                 </TableBody>
@@ -293,6 +326,7 @@ export function ExpensesView({
                       </span>
                       <ExpenseStatusChip status={r.status} className="mt-1.5" />
                     </button>
+                    {rowMenu(r)}
                   </li>
                 ))}
               </ul>
@@ -309,6 +343,20 @@ export function ExpensesView({
 
       {canClaim && <ClaimSheet open={newOpen} onOpenChange={setNewOpen} categories={claimCategories} />}
       <ClaimDetailSheet claim={detail} mine={view === "mine"} onClose={() => setDetailId(null)} />
+      {manage && admin && (
+        <>
+          <ClaimSheet open={recordOpen} onOpenChange={setRecordOpen} categories={admin.categories} admin={{ mode: "create", employees: admin.employees }} />
+          {editClaimRow && <ClaimSheet open={editOpen} onOpenChange={setEditOpen} categories={admin.categories} admin={{ mode: "edit", claim: editClaimRow }} />}
+          <ClaimActionDialog
+            state={confirm}
+            onOpenChange={(o) => !o && setConfirm(null)}
+            onDone={() => {
+              setConfirm(null);
+              router.refresh();
+            }}
+          />
+        </>
+      )}
       <PayDialog
         open={payOpen}
         onOpenChange={setPayOpen}
@@ -320,6 +368,112 @@ export function ExpensesView({
         }}
       />
     </div>
+  );
+}
+
+type ClaimAction = "reopen" | "unpay" | "delete";
+
+/** HR's row menu: edit any claim; reopen a decided one; take a payment back; delete. */
+function ClaimRowMenu({ claim, onEdit, onAction }: { claim: ClaimRow; onEdit: () => void; onAction: (a: ClaimAction) => void }) {
+  const reopenable = claim.status === "APPROVED" || claim.status === "REJECTED" || claim.status === "CANCELLED";
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="icon" className="max-md:size-11" aria-label={`Actions for the claim of ${claim.employee.name}, ${formatRupees(claim.amount)}`}>
+          <MoreHorizontal />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-44">
+        <DropdownMenuItem onSelect={onEdit}>
+          <Pencil /> Edit
+        </DropdownMenuItem>
+        {reopenable && (
+          <DropdownMenuItem onSelect={() => onAction("reopen")}>
+            <RotateCcw /> Reopen
+          </DropdownMenuItem>
+        )}
+        {claim.status === "PAID" && (
+          <DropdownMenuItem onSelect={() => onAction("unpay")}>
+            <Undo2 /> Mark unpaid
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem variant="destructive" onSelect={() => onAction("delete")}>
+          <Trash2 /> Delete
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+const ACTION_COPY: Record<ClaimAction, { title: string; body: string; button: string }> = {
+  reopen: { title: "Reopen this claim?", body: "It goes back to waiting for a decision. The employee is told.", button: "Reopen" },
+  unpay: { title: "Mark this claim unpaid?", body: "The payment record is taken off and the claim goes back to approved, waiting for payment.", button: "Mark unpaid" },
+  delete: { title: "Delete this claim for good?", body: "It disappears from every list and report, with its receipt. This can't be undone.", button: "Delete" },
+};
+
+/** Confirms an HR change to a claim, with an optional note for the audit log. */
+function ClaimActionDialog({ state, onOpenChange, onDone }: { state: { action: ClaimAction; claim: ClaimRow } | null; onOpenChange: (o: boolean) => void; onDone: () => void }) {
+  const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+  const [pending, start] = useTransition();
+  // Keep the last claim on screen while the dialog closes.
+  const [shown, setShown] = useState(state);
+  if (state && state !== shown) {
+    setShown(state);
+    setNote("");
+    setError("");
+  }
+  const copy = shown ? ACTION_COPY[shown.action] : null;
+
+  const run = () =>
+    start(async () => {
+      if (!shown) return;
+      setError("");
+      const fn = shown.action === "reopen" ? reopenClaim : shown.action === "unpay" ? unpayClaim : deleteClaim;
+      const res = await fn(shown.claim.id, note);
+      if (!res.ok) return setError(res.error);
+      toast.success(res.message);
+      onDone();
+    });
+
+  return (
+    <Dialog open={!!state} onOpenChange={(o) => !pending && onOpenChange(o)}>
+      <DialogContent className="sm:max-w-[440px]">
+        {shown && copy && (
+          <>
+            <DialogHeader>
+              <DialogTitle className="text-title-3 text-ink">{copy.title}</DialogTitle>
+              <DialogDescription className="text-body text-ink-2">
+                <span className="tabular-nums">
+                  {shown.claim.employee.name} · {shown.claim.category} · {formatRupees(shown.claim.amount)} · {formatDate(shown.claim.expenseDate)}
+                </span>
+                . {copy.body}
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-1.5">
+              <Label htmlFor="claim-action-note">Note (optional)</Label>
+              <Textarea id="claim-action-note" rows={2} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Kept in the audit log and sent to the employee" />
+            </div>
+            {error && (
+              <p role="alert" className="flex gap-2 rounded-md bg-danger-subtle px-3 py-2.5 text-body text-danger">
+                <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
+                {error}
+              </p>
+            )}
+            <DialogFooter>
+              <Button variant="outline" onClick={() => onOpenChange(false)} disabled={pending}>
+                Keep as it is
+              </Button>
+              <Button variant={shown.action === "delete" ? "destructive" : "default"} onClick={run} disabled={pending} aria-busy={pending || undefined}>
+                {pending && <Loader2 className="animate-spin" />}
+                {copy.button}
+              </Button>
+            </DialogFooter>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }
 

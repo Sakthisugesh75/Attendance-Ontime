@@ -20,6 +20,12 @@ export const musterEditSchema = z
     leaveTypeId: z.number().int().positive().nullable().optional(),
     leaveHalf: z.enum(["NONE", "FIRST", "SECOND"]).optional(),
     remarks: z.string().trim().max(500),
+    /** Branch office each punch counts at (null = none; left out = keep what is stored) */
+    punchInBranchId: z.number().int().positive().nullable().optional(),
+    punchOutBranchId: z.number().int().positive().nullable().optional(),
+    /** Wipe the stored punch locations / selfies (e.g. captured by mistake) */
+    clearLocation: z.boolean().optional(),
+    clearSelfies: z.boolean().optional(),
     reason,
   })
   .superRefine((v, ctx) => {
@@ -29,7 +35,15 @@ export const musterEditSchema = z
   });
 export type MusterEditInput = z.input<typeof musterEditSchema>;
 
-export const BULK_ACTIONS = ["PRESENT_SHIFT", ...OVERRIDE_STATUSES] as const;
+/** Delete one employee-day's record: the day is worked out again as if nobody had punched. */
+export const musterDeleteSchema = z.object({
+  employeeId: z.number().int().positive(),
+  date: ymd,
+  reason: z.string().trim().max(500).optional(),
+});
+export type MusterDeleteInput = z.input<typeof musterDeleteSchema>;
+
+export const BULK_ACTIONS =["PRESENT_SHIFT", ...OVERRIDE_STATUSES] as const;
 export type BulkAction = (typeof BULK_ACTIONS)[number];
 
 /** Mark many employees for one date. */

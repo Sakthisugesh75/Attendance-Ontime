@@ -27,7 +27,8 @@ export function EmployeeActions({
   options,
   access,
   canManageLogin,
-  isSelf,
+  username,
+  removed,
   openEdit,
 }: {
   employee: EmployeeDetail;
@@ -35,7 +36,10 @@ export function EmployeeActions({
   access: RoleAccess;
   /** May reset the password / remove this person (server re-checks) */
   canManageLogin: boolean;
-  isSelf: boolean;
+  /** Their sign-in name (for the edit form) */
+  username?: string | null;
+  /** In the removed list: only Edit is offered (restore from the Employees list) */
+  removed?: boolean;
   openEdit: boolean;
 }) {
   const router = useRouter();
@@ -79,12 +83,12 @@ export function EmployeeActions({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-52">
-          {employee.user && canManageLogin && (
+          {employee.user && canManageLogin && !removed && (
             <DropdownMenuItem onSelect={() => setConfirm("reset")}>
               <KeyRound /> Reset password
             </DropdownMenuItem>
           )}
-          {!isSelf && canManageLogin && (
+          {canManageLogin && !removed && (
             <>
               <DropdownMenuSeparator />
               <DropdownMenuItem variant="destructive" onSelect={() => setConfirm("delete")}>
@@ -92,11 +96,11 @@ export function EmployeeActions({
               </DropdownMenuItem>
             </>
           )}
-          {!(employee.user && canManageLogin) && !(canManageLogin && !isSelf) && <DropdownMenuItem disabled>No other actions</DropdownMenuItem>}
+          {(!canManageLogin || removed) && <DropdownMenuItem disabled>No other actions</DropdownMenuItem>}
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <EmployeeSheet open={editOpen} onOpenChange={setEditOpen} options={options} employee={employee} access={access} />
+      <EmployeeSheet open={editOpen} onOpenChange={setEditOpen} options={options} employee={employee} username={username} removed={removed} access={access} />
 
       <AlertDialog
         open={confirm !== null}

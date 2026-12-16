@@ -1,7 +1,8 @@
 "use server";
 
 import { mkdir, unlink, writeFile } from "node:fs/promises";
-import { loadAllocation } from "@/lib/leave-allocation";
+import { loadAllocation, refreshCarryForward } from "@/lib/leave-allocation";
+import { musterLeave } from "@/lib/leave-summary";
 import path from "node:path";
 import { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
@@ -19,6 +20,8 @@ import { looksLikeImage } from "@/lib/upload-guards";
 import { addDays, dbToYmd, formatDate, istDate, monthLabel, ymdToDb } from "@/lib/time";
 import { eachDate } from "@/lib/validations/requests";
 import {
+  adjustBalanceSchema,
+  type AdjustBalanceInput,
   allocateYearSchema,
   buildPattern,
   capsSchema,
@@ -82,7 +85,12 @@ function revalidateSettings() {
  * Re-stores computed statuses for employees affected by a change to shifts or weekly offs.
  * Only past days are rewritten (recomputeRange stops at yesterday) and never more than 400 days back.
  */
-async function recomputeEmployees(from: string, to: string, scope: { shiftId?: number; includeUnassigned?: boolean; departmentId?: number; designationId?: number } = {}) {
+async function recomputeEmployees(
+  from: string,
+  to: string,
+  scope: { shiftId?: number; includeUnassigned?: boolean; departmentId?: number; designationId?: number; employeeIds?: number[]; includeLocked?: boolean } = {},
+) {
+  if (scope.employeeIds && !scope.employeeIds.length) return;
   const today = istDate();
   const floor = addDays(today, -MAX_RECOMPUTE_DAYS);
   const start = from < floor ? floor : from;
@@ -99,13 +107,14 @@ async function recomputeEmployees(from: string, to: string, scope: { shiftId?: n
       deletedAt: null,
       ...(scope.departmentId !== undefined && { departmentId: scope.departmentId }),
       ...(scope.designationId !== undefined && { designationId: scope.designationId }),
+      ...(scope.employeeIds && { id: { in: scope.employeeIds } }),
       joiningDate: { lte: ymdToDb(end) },
       AND: [{ OR: [{ exitDate: null }, { exitDate: { gte: ymdToDb(start) } }] }, ...(shiftFilter.length ? [{ OR: shiftFilter }] : [])],
     },
     select: { id: true, joiningDate: true },
   });
-  // Locked payroll months are final: their stored days are left as they were paid.
-  const locked = await prisma.payslip.findMany({
+  // Locked payroll months are final: their stored days are left as they were paid (unless a Super Admin changed them).
+  const locked = scope.includeLocked ? [] : await prisma.payslip.findMany({
     where: { employeeId: { in: employees.map((e) => e.id) }, run: { status: "LOCKED", month: { gte: start.slice(0, 7), lte: end.slice(0, 7) } } },
     select: { employeeId: true, run: { select: { month: true } } },
   });
@@ -122,8 +131,12 @@ async function recomputeEmployees(from: string, to: string, scope: { shiftId?: n
   }
 }
 
-/** Refuses a weekly-off change reaching into a locked payroll month (from `from` to `to`, open-ended when null). */
-async function weeklyOffLock(from: string, to: string | null): Promise<string | null> {
+/**
+ * Refuses a weekly-off change reaching into a locked payroll month (from `from` to `to`, open-ended
+ * when null). A Super Admin may change locked months.
+ */
+async function weeklyOffLock(from: string, to: string | null, actor: { isSuperAdmin: boolean }): Promise<string | null> {
+  if (actor.isSuperAdmin) return null;
   const run = await prisma.payrollRun.findFirst({
     where: { status: "LOCKED", month: { gte: from.slice(0, 7), ...(to && { lte: to.slice(0, 7) }) } },
     orderBy: { month: "asc" },
@@ -304,7 +317,7 @@ async function companyRules() {
   }));
 }
 
-/** Starts a new weekly-off policy on a date. Earlier rules are never edited, so past months keep their offs. */
+/** Starts a new weekly-off policy on a date, or changes the one starting that day (even one already in force: its days are worked out again). */
 export async function scheduleWeeklyOff(input: WeeklyOffInput): Promise<SettingsResult> {
   return guarded("scheduleWeeklyOff", async () => {
     const actor = await actionUser("settings.manage");
@@ -320,8 +333,8 @@ export async function scheduleWeeklyOff(input: WeeklyOffInput): Promise<Settings
     const previous = ruleInForce(rules.filter((r) => r.effectiveFrom < effectiveFrom), effectiveFrom, null);
     const sameDay = rules.find((r) => r.effectiveFrom === effectiveFrom);
     const next = rules.find((r) => r.effectiveFrom > effectiveFrom);
-    if (sameDay && sameDay.effectiveFrom <= today) return fail("A policy already starts on this date. Pick a later date.", "effectiveFrom");
-    const lockedMsg = await weeklyOffLock(effectiveFrom, next ? addDays(next.effectiveFrom, -1) : null);
+    // A rule that has started can be changed too: its days are worked out again below.
+    const lockedMsg = await weeklyOffLock(effectiveFrom, next ? addDays(next.effectiveFrom, -1) : null, actor);
     if (lockedMsg) return fail(lockedMsg, "effectiveFrom");
     const base = sameDay ?? previous;
     if (base && JSON.stringify(buildPattern(saturday, sundayOff)) === JSON.stringify(normalise(base.pattern))) {
@@ -346,7 +359,7 @@ export async function scheduleWeeklyOff(input: WeeklyOffInput): Promise<Settings
       after: { effectiveFrom, ...data },
     });
 
-    await recomputeEmployees(effectiveFrom, next ? addDays(next.effectiveFrom, -1) : today);
+    await recomputeEmployees(effectiveFrom, next ? addDays(next.effectiveFrom, -1) : today, { includeLocked: actor.isSuperAdmin });
     const note = await recountNote(effectiveFrom, next ? addDays(next.effectiveFrom, -1) : null, actor.id, "Weekly offs changed");
     revalidateSettings();
     return ok((effectiveFrom > today ? `${label} from ${formatDate(effectiveFrom)}. Scheduled.` : `${label} from ${formatDate(effectiveFrom)}`) + note);
@@ -356,7 +369,7 @@ export async function scheduleWeeklyOff(input: WeeklyOffInput): Promise<Settings
 /**
  * Starts a weekly-off policy for one department or designation from a date (or, with
  * mode "company", makes that group follow the company policy again from the date).
- * Like the company policy, rules that have started are never edited.
+ * Picking the start date of an existing rule changes that rule, even one already in force.
  */
 export async function scheduleGroupWeeklyOff(input: GroupWeeklyOffInput): Promise<SettingsResult> {
   return guarded("scheduleGroupWeeklyOff", async () => {
@@ -377,8 +390,7 @@ export async function scheduleGroupWeeklyOff(input: GroupWeeklyOffInput): Promis
     const rules = rows.map((r) => ({ ...r, effectiveFrom: dbToYmd(r.effectiveFrom), pattern: r.pattern as WeeklyOffPattern }));
     const sameDay = rules.find((r) => r.effectiveFrom === effectiveFrom);
     const next = rules.find((r) => r.effectiveFrom > effectiveFrom);
-    if (sameDay && sameDay.effectiveFrom <= today) return fail("A policy for this group already starts on this date. Pick a later date.", "effectiveFrom");
-    const lockedMsg = await weeklyOffLock(effectiveFrom, next ? addDays(next.effectiveFrom, -1) : null);
+    const lockedMsg = await weeklyOffLock(effectiveFrom, next ? addDays(next.effectiveFrom, -1) : null, actor);
     if (lockedMsg) return fail(lockedMsg, "effectiveFrom");
     const previous = rules.filter((r) => r.effectiveFrom < effectiveFrom).at(-1) ?? null;
     const base = sameDay ?? previous;
@@ -406,7 +418,10 @@ export async function scheduleGroupWeeklyOff(input: GroupWeeklyOffInput): Promis
       after: { [target]: group.name, effectiveFrom, label },
     });
 
-    await recomputeEmployees(effectiveFrom, next ? addDays(next.effectiveFrom, -1) : today, target === "department" ? { departmentId: targetId } : { designationId: targetId });
+    await recomputeEmployees(effectiveFrom, next ? addDays(next.effectiveFrom, -1) : today, {
+      ...(target === "department" ? { departmentId: targetId } : { designationId: targetId }),
+      includeLocked: actor.isSuperAdmin,
+    });
     const note = await recountNote(effectiveFrom, next ? addDays(next.effectiveFrom, -1) : null, actor.id, "Weekly offs changed");
     revalidateSettings();
     const when = effectiveFrom > today ? `from ${formatDate(effectiveFrom)}. Scheduled.` : `from ${formatDate(effectiveFrom)}`;
@@ -424,18 +439,52 @@ function normalise(p: WeeklyOffPattern): WeeklyOffPattern {
   return out;
 }
 
-/** Only a rule that hasn't started yet can be withdrawn. */
+/**
+ * Withdraws a scheduled rule, or deletes one that has already started: the rule before it (or the
+ * next level up for a team) covers those days again, and they are worked out again.
+ */
 export async function deleteScheduledRule(id: number): Promise<SettingsResult> {
   return guarded("deleteScheduledRule", async () => {
     const actor = await actionUser("settings.manage");
     z.number().int().positive().parse(id);
     const rule = await prisma.weeklyOffRule.findUnique({ where: { id } });
     if (!rule || rule.shiftId !== null) return fail("This policy no longer exists.");
-    if (dbToYmd(rule.effectiveFrom) <= istDate()) return fail("A policy that has already started is kept as history. Schedule a new one instead.");
-    await prisma.weeklyOffRule.delete({ where: { id } });
-    await writeAudit({ actorId: actor.id, action: "DELETE", entity: "WeeklyOffRule", entityId: id, before: { effectiveFrom: dbToYmd(rule.effectiveFrom), pattern: rule.pattern, label: rule.label } });
+    const from = dbToYmd(rule.effectiveFrom);
+    const today = istDate();
+    const started = from <= today;
+    // The same level's next rule ends this one's period.
+    const level = rule.designationId ? { designationId: rule.designationId } : rule.departmentId ? { departmentId: rule.departmentId, designationId: null } : COMPANY_RULE;
+    const next = await prisma.weeklyOffRule.findFirst({ where: { ...level, effectiveFrom: { gt: rule.effectiveFrom } }, orderBy: { effectiveFrom: "asc" }, select: { effectiveFrom: true } });
+    const to = next ? addDays(dbToYmd(next.effectiveFrom), -1) : null;
+    if (started) {
+      const lockedMsg = await weeklyOffLock(from, to, actor);
+      if (lockedMsg) return fail(lockedMsg);
+    }
+    await prisma.$transaction(async (tx) => {
+      await tx.weeklyOffRule.delete({ where: { id } });
+      await writeAudit(
+        {
+          actorId: actor.id,
+          action: "DELETE",
+          entity: "WeeklyOffRule",
+          entityId: id,
+          before: { effectiveFrom: from, pattern: rule.pattern, label: rule.label, departmentId: rule.departmentId, designationId: rule.designationId, inherit: rule.inherit, customOffDates: rule.customOffDates, customWorkDates: rule.customWorkDates },
+        },
+        tx,
+      );
+    });
+    if (!started) {
+      revalidateSettings();
+      return ok("Scheduled policy withdrawn");
+    }
+    await recomputeEmployees(from, to ?? today, {
+      ...(rule.designationId ? { designationId: rule.designationId } : rule.departmentId ? { departmentId: rule.departmentId } : {}),
+      includeLocked: actor.isSuperAdmin,
+    });
+    const note = await recountNote(from, to, actor.id, "Weekly-off policy deleted");
     revalidateSettings();
-    return ok("Scheduled policy withdrawn");
+    revalidatePath("/muster");
+    return ok(`Policy from ${formatDate(from)} deleted. Those days were worked out again${note}`);
   });
 }
 
@@ -449,7 +498,7 @@ export async function setCustomDate(input: CustomDateInput): Promise<SettingsRes
     if (date < addDays(istDate(), -MAX_RECOMPUTE_DAYS)) return fail("That date is more than 400 days back.", "date");
     const rule = ruleInForce(await companyRules(), date, null);
     if (!rule) return fail("No weekly-off policy covers that date.", "date");
-    const lockedMsg = await weeklyOffLock(date, date);
+    const lockedMsg = await weeklyOffLock(date, date, actor);
     if (lockedMsg) return fail(lockedMsg, "date");
 
     const off = new Set(rule.customOffDates);
@@ -461,7 +510,7 @@ export async function setCustomDate(input: CustomDateInput): Promise<SettingsRes
     const after = { customOffDates: [...off].sort(), customWorkDates: [...work].sort() };
     await prisma.weeklyOffRule.update({ where: { id: rule.id }, data: after });
     await writeAudit({ actorId: actor.id, action: "UPDATE", entity: "WeeklyOffRule", entityId: rule.id, before: { customOffDates: rule.customOffDates, customWorkDates: rule.customWorkDates }, after });
-    await recomputeEmployees(date, date);
+    await recomputeEmployees(date, date, { includeLocked: actor.isSuperAdmin });
     const note = await recountNote(date, date, actor.id, "Custom date changed");
     revalidateSettings();
     return ok(`${formatDate(date)} marked as ${kind === "OFF" ? "an off day" : "a working day"}${note}`);
@@ -475,12 +524,12 @@ export async function removeCustomDate(date: string): Promise<SettingsResult> {
     if (!parsed.success) return zodFail(parsed.error);
     const rule = ruleInForce(await companyRules(), parsed.data, null);
     if (!rule || (!rule.customOffDates.includes(date) && !rule.customWorkDates.includes(date))) return fail("That custom date no longer exists.");
-    const lockedMsg = await weeklyOffLock(date, date);
+    const lockedMsg = await weeklyOffLock(date, date, actor);
     if (lockedMsg) return fail(lockedMsg);
     const after = { customOffDates: rule.customOffDates.filter((d) => d !== date), customWorkDates: rule.customWorkDates.filter((d) => d !== date) };
     await prisma.weeklyOffRule.update({ where: { id: rule.id }, data: after });
     await writeAudit({ actorId: actor.id, action: "UPDATE", entity: "WeeklyOffRule", entityId: rule.id, before: { customOffDates: rule.customOffDates, customWorkDates: rule.customWorkDates }, after });
-    await recomputeEmployees(date, date);
+    await recomputeEmployees(date, date, { includeLocked: actor.isSuperAdmin });
     const note = await recountNote(date, date, actor.id, "Custom date changed");
     revalidateSettings();
     return ok(`${formatDate(date)} follows the weekly pattern again${note}`);
@@ -566,15 +615,38 @@ export async function deleteShift(id: number): Promise<SettingsResult> {
     const shift = await prisma.shift.findUnique({ where: { id }, include: { days: true, _count: { select: { assignments: true } } } });
     if (!shift) return fail("This shift no longer exists.");
     if (shift.isDefault) return fail("The default shift can't be deleted. Make another shift the default first.");
-    if (shift._count.assignments > 0) {
-      return fail(`${shift.name} is assigned to employees (${shift._count.assignments} assignment${shift._count.assignments === 1 ? "" : "s"}, including past ones). Move them to another shift first.`);
+    // Its assignments (past ones too) move to the default shift, so every day keeps a shift.
+    const fallback = await prisma.shift.findFirst({ where: { isDefault: true, id: { not: id } }, select: { id: true, name: true } });
+    const assignments = shift._count.assignments ? await prisma.shiftAssignment.findMany({ where: { shiftId: id }, select: { employeeId: true, effectiveFrom: true } }) : [];
+    if (assignments.length && !fallback) return fail("Set a default shift first: people on this shift move to it.");
+    const employeeIds = [...new Set(assignments.map((a) => a.employeeId))];
+    if (assignments.length && !actor.isSuperAdmin) {
+      const earliest = assignments.map((a) => dbToYmd(a.effectiveFrom)).sort()[0]!;
+      const lockedMsg = await prisma.payrollRun.findFirst({
+        where: { status: "LOCKED", month: { gte: earliest.slice(0, 7) }, payslips: { some: { employeeId: { in: employeeIds } } } },
+        orderBy: { month: "asc" },
+        select: { month: true },
+      });
+      if (lockedMsg) return fail(`Payroll for ${monthLabel(lockedMsg.month)} is locked and paid people on ${shift.name}. Moving them would change paid days, so only a Super Admin can delete it now.`);
     }
     await prisma.$transaction(async (tx) => {
+      if (assignments.length) await tx.shiftAssignment.updateMany({ where: { shiftId: id }, data: { shiftId: fallback!.id } });
+      // Its own weekly-off rules go with it (cleared here as not every MySQL install enforces the cascade).
+      await tx.weeklyOffRule.deleteMany({ where: { shiftId: id } });
       await tx.shift.delete({ where: { id } });
-      await writeAudit({ actorId: actor.id, action: "DELETE", entity: "Shift", entityId: id, before: shiftSnapshot(shift) }, tx);
+      await writeAudit(
+        { actorId: actor.id, action: "DELETE", entity: "Shift", entityId: id, before: shiftSnapshot(shift), after: assignments.length ? { movedTo: fallback!.name, assignments: assignments.length, employees: employeeIds.length } : undefined },
+        tx,
+      );
     });
+    if (employeeIds.length) {
+      const today = istDate();
+      await recomputeEmployees(addDays(today, -MAX_RECOMPUTE_DAYS), today, { employeeIds, includeLocked: actor.isSuperAdmin });
+      revalidatePath("/employees");
+      revalidatePath("/muster");
+    }
     revalidateSettings();
-    return ok(`${shift.name} deleted`);
+    return ok(employeeIds.length ? `${shift.name} deleted. ${employeeIds.length} ${employeeIds.length === 1 ? "person moves" : "people move"} to ${fallback!.name}; their days were worked out again` : `${shift.name} deleted`);
   });
 }
 
@@ -657,11 +729,13 @@ async function refreshAllotments(tx: Prisma.TransactionClient, leaveTypeId: numb
   if (!emps.length) return 0;
   const ids = emps.map((e) => e.id);
   const plan = await loadAllocation(tx, ids, year);
+  // Balances set by hand keep their allotment.
+  const adjusted = await adjustedBalanceIds(tx, ids.map((id) => plan.stored(id, leaveTypeId, year)?.id).filter((x): x is number => !!x));
   let changed = 0;
   for (const id of ids) {
     const row = plan.stored(id, leaveTypeId, year);
     const quota = plan.quota(id, leaveTypeId).quota;
-    if (row && row.allotted !== quota) {
+    if (row && !adjusted.has(row.id) && row.allotted !== quota) {
       await tx.leaveBalance.update({ where: { id: row.id }, data: { allotted: quota } });
       changed++;
     }
@@ -733,6 +807,62 @@ export async function deleteQuotaRule(id: number): Promise<SettingsResult> {
   });
 }
 
+/** Balance rows HR set by hand (an ADJUST in the audit log): allocations and quota changes leave them alone. */
+async function adjustedBalanceIds(db: Prisma.TransactionClient | typeof prisma, ids: number[]): Promise<Set<number>> {
+  if (!ids.length) return new Set();
+  const rows = await db.auditLog.findMany({ where: { entity: "LeaveBalance", action: "ADJUST", entityId: { in: ids.map(String) } }, select: { entityId: true } });
+  return new Set(rows.map((r) => Number(r.entityId)));
+}
+
+/**
+ * Sets one employee's balance for a leave type and year by hand: allotted, carried forward and used.
+ * Later "Allocate balances" runs and quota changes keep these figures; approved, cancelled and
+ * recounted leaves still add to or take from "used", so it stays in step from here on.
+ */
+export async function adjustLeaveBalance(input: AdjustBalanceInput): Promise<SettingsResult> {
+  return guarded("adjustLeaveBalance", async () => {
+    const actor = await actionUser("settings.manage");
+    const parsed = adjustBalanceSchema.safeParse(input);
+    if (!parsed.success) return zodFail(parsed.error);
+    const v = parsed.data;
+    if (!(await canReachEmployee(actor, v.employeeId))) throw new Forbidden("That employee is outside your team.");
+    const [emp, type] = await Promise.all([
+      prisma.employee.findUnique({ where: { id: v.employeeId }, select: { fullName: true } }),
+      prisma.leaveType.findUnique({ where: { id: v.leaveTypeId }, select: { code: true, name: true } }),
+    ]);
+    if (!emp) return fail("This employee no longer exists.");
+    if (!type) return fail("This leave type no longer exists.", "leaveTypeId");
+
+    const where = { employeeId_leaveTypeId_year: { employeeId: v.employeeId, leaveTypeId: v.leaveTypeId, year: v.year } };
+    // The "used" shown includes leave on the muster roll without a request (imported, or a day changed
+    // to Leave). Those days are counted from the muster every time, so only the rest is stored.
+    const fromMuster = (await musterLeave([v.employeeId], v.year)).get(v.employeeId)?.unrequested.get(v.leaveTypeId) ?? 0;
+    if (v.used < fromMuster) return fail(`At least ${fromMuster} day${fromMuster === 1 ? "" : "s"} of ${type.name} are on the muster roll without a request. To lower it further, change those days in the muster.`, "used");
+    const after = { allotted: v.allotted, carriedForward: v.carriedForward, used: Math.round((v.used - fromMuster) * 10) / 10 };
+    const changed = await prisma.$transaction(async (tx) => {
+      const row = await tx.leaveBalance.findUnique({ where });
+      const before = row
+        ? { allotted: Number(row.allotted), carriedForward: Number(row.carriedForward), used: Number(row.used) }
+        : (await loadAllocation(tx, [v.employeeId], v.year)).figures(v.employeeId, v.leaveTypeId);
+      if (before.allotted === after.allotted && before.carriedForward === after.carriedForward && before.used === after.used) return false;
+      const saved = await tx.leaveBalance.upsert({ where, create: { employeeId: v.employeeId, leaveTypeId: v.leaveTypeId, year: v.year, ...after }, update: after });
+      // Next year's carry forward follows this year's unused days.
+      await refreshCarryForward(tx, v.employeeId, v.leaveTypeId, v.year);
+      await writeAudit(
+        { actorId: actor.id, action: "ADJUST", entity: "LeaveBalance", entityId: saved.id, before: { ...before, stored: !!row }, after: { ...after, employee: emp.fullName, leaveType: type.code, year: v.year }, reason: v.reason || null },
+        tx,
+      );
+      return true;
+    });
+    if (!changed) return fail("Nothing changed.");
+    revalidatePath(`/employees/${v.employeeId}`);
+    revalidatePath("/requests");
+    revalidateSettings();
+    const left = Math.round((v.allotted + v.carriedForward - v.used) * 10) / 10;
+    return ok(`${emp.fullName}: ${type.name} for ${v.year} saved · ${left} day${left === 1 ? "" : "s"} left`);
+  });
+}
+
 /**
  * Creates or refreshes every active employee's balance for each active leave type in `year`.
  * Allotted = the custom quota (person > designation) or the type's yearly quota; carried forward =
@@ -764,6 +894,10 @@ export async function allocateBalances(yearInput: number): Promise<SettingsResul
 
     let created = 0;
     let updated = 0;
+    let kept = 0;
+    // Balances set by hand keep their figures.
+    const storedIds = ids.flatMap((e) => types.map((t) => plan.stored(e, t.id, year)?.id).filter((x): x is number => !!x));
+    const adjusted = await adjustedBalanceIds(prisma, storedIds);
     await prisma.$transaction(async (tx) => {
       for (const e of ids) {
         for (const t of types) {
@@ -772,20 +906,23 @@ export async function allocateBalances(yearInput: number): Promise<SettingsResul
           if (!current) {
             await tx.leaveBalance.create({ data: { employeeId: e, leaveTypeId: t.id, year, ...alloc } });
             created++;
+          } else if (adjusted.has(current.id)) {
+            if (Number(current.allotted) !== alloc.allotted || Number(current.carriedForward) !== alloc.carriedForward) kept++;
           } else if (Number(current.allotted) !== alloc.allotted || Number(current.carriedForward) !== alloc.carriedForward) {
             await tx.leaveBalance.update({ where: { id: current.id }, data: alloc });
             updated++;
           }
         }
       }
-      await writeAudit({ actorId: actor.id, action: "ALLOCATE", entity: "LeaveBalance", entityId: String(year), after: { year, employees: ids.length, leaveTypes: types.map((t) => t.code), created, updated } }, tx);
+      await writeAudit({ actorId: actor.id, action: "ALLOCATE", entity: "LeaveBalance", entityId: String(year), after: { year, employees: ids.length, leaveTypes: types.map((t) => t.code), created, updated, keptAdjusted: kept } }, tx);
     }, { timeout: 60_000 });
 
     revalidateSettings();
+    const keptNote = kept ? ` · ${kept} set by hand kept as they are` : "";
     return ok(
-      created || updated
+      (created || updated
         ? `${year} balances: ${created} created, ${updated} updated for ${ids.length} employee${ids.length === 1 ? "" : "s"}`
-        : `${year} balances were already up to date`,
+        : `${year} balances were already up to date`) + keptNote,
     );
   });
 }
@@ -793,6 +930,26 @@ export async function allocateBalances(yearInput: number): Promise<SettingsResul
 // ---- Departments & designations --------------------------------------------------------------
 
 const LOOKUP_LABEL: Record<LookupKind, string> = { department: "Department", designation: "Designation" };
+
+export async function createLookup(kindInput: LookupKind, nameInput: string): Promise<SettingsResult> {
+  return guarded("createLookup", async () => {
+    const actor = await actionUser("settings.manage");
+    const kind = lookupKindSchema.parse(kindInput);
+    const parsed = lookupNameSchema.safeParse(nameInput);
+    if (!parsed.success) return fail(parsed.error.issues[0]!.message, "name");
+    const name = parsed.data;
+    const label = LOOKUP_LABEL[kind];
+    const clash = kind === "department" ? await prisma.department.findUnique({ where: { name } }) : await prisma.designation.findUnique({ where: { name } });
+    if (clash) return fail(`${label} "${clash.name}" already exists.`, "name");
+    await prisma.$transaction(async (tx) => {
+      const created = kind === "department" ? await tx.department.create({ data: { name } }) : await tx.designation.create({ data: { name } });
+      await writeAudit({ actorId: actor.id, action: "CREATE", entity: label, entityId: created.id, after: { name } }, tx);
+    });
+    revalidateSettings();
+    revalidatePath("/employees");
+    return ok(`${name} added`);
+  });
+}
 
 export async function renameLookup(kindInput: LookupKind, id: number, nameInput: string): Promise<SettingsResult> {
   return guarded("renameLookup", async () => {
@@ -825,19 +982,78 @@ export async function deleteLookup(kindInput: LookupKind, id: number): Promise<S
     const kind = lookupKindSchema.parse(kindInput);
     z.number().int().positive().parse(id);
     const label = LOOKUP_LABEL[kind];
-    const row =
-      kind === "department"
-        ? await prisma.department.findUnique({ where: { id }, include: { _count: { select: { employees: true } } } })
-        : await prisma.designation.findUnique({ where: { id }, include: { _count: { select: { employees: true } } } });
+    const isDept = kind === "department";
+    const field = isDept ? "departmentId" : "designationId";
+    const row = isDept ? await prisma.department.findUnique({ where: { id } }) : await prisma.designation.findUnique({ where: { id } });
     if (!row) return fail(`This ${label.toLowerCase()} no longer exists.`);
-    // Removed employees still point at it, so they count too.
-    if (row._count.employees > 0) return fail(`${row.name} is used by ${row._count.employees} employee record${row._count.employees === 1 ? "" : "s"}.`);
-    if (kind === "department") await prisma.department.delete({ where: { id } });
-    else await prisma.designation.delete({ where: { id } });
-    await writeAudit({ actorId: actor.id, action: "DELETE", entity: label, entityId: id, before: { name: row.name } });
+
+    // Everyone who has it now or had it before (moves keep the old one from a date), removed people included.
+    const [current, placed, rules, quotaRules, limitedTypes] = await Promise.all([
+      prisma.employee.findMany({ where: { [field]: id }, select: { id: true } }),
+      prisma.employeePlacement.findMany({ where: { [field]: id }, select: { employeeId: true } }),
+      prisma.weeklyOffRule.findMany({ where: isDept ? { departmentId: id } : { designationId: id }, select: { effectiveFrom: true } }),
+      isDept ? Promise.resolve([]) : prisma.leaveQuotaRule.findMany({ where: { designationId: id }, select: { leaveTypeId: true } }),
+      isDept ? Promise.resolve([]) : prisma.leaveType.findMany({ where: { designations: { some: { designationId: id } } }, select: { id: true, code: true, isActive: true, _count: { select: { designations: true } } } }),
+    ]);
+    const employeeIds = [...new Set([...current.map((e) => e.id), ...placed.map((p) => p.employeeId)])];
+    // A leave type limited to this designation alone would open up to everyone: it is switched off instead.
+    const closedTypes = limitedTypes.filter((t) => t._count.designations === 1 && t.isActive);
+
+    await prisma.$transaction(
+      async (tx) => {
+        await tx.employee.updateMany({ where: { [field]: id }, data: { [field]: null } });
+        await tx.employeePlacement.updateMany({ where: { [field]: id }, data: { [field]: null } });
+        // Report forms aimed at it stop listing it (cleared by hand: they hold plain id lists).
+        for (const t of await tx.reportTemplate.findMany({ where: { isDefault: false } })) {
+          const key = isDept ? "departmentIds" : "designationIds";
+          const list = (t[key] as number[] | null) ?? [];
+          if (list.includes(id)) await tx.reportTemplate.update({ where: { id: t.id }, data: { [key]: list.filter((x) => x !== id) } });
+        }
+        // Cleared here too: not every MySQL install enforces the cascades.
+        await tx.weeklyOffRule.deleteMany({ where: isDept ? { departmentId: id } : { designationId: id } });
+        if (isDept) {
+          await tx.department.delete({ where: { id } });
+        } else {
+          if (closedTypes.length) await tx.leaveType.updateMany({ where: { id: { in: closedTypes.map((t) => t.id) } }, data: { isActive: false } });
+          await tx.leaveQuotaRule.deleteMany({ where: { designationId: id } });
+          await tx.leaveTypeDesignation.deleteMany({ where: { designationId: id } });
+          await tx.expenseLimit.deleteMany({ where: { designationId: id } });
+          await tx.designation.delete({ where: { id } });
+          // Their allotment falls back to their own rule or the leave type's quota.
+          for (const leaveTypeId of new Set(quotaRules.map((r) => r.leaveTypeId))) {
+            for (const employeeId of current.map((e) => e.id)) await refreshAllotments(tx, leaveTypeId, { employeeId });
+          }
+        }
+        await writeAudit(
+          {
+            actorId: actor.id,
+            action: "DELETE",
+            entity: label,
+            entityId: id,
+            before: { name: row.name, employees: current.length, weeklyOffRules: rules.length, ...(!isDept && { quotaRules: quotaRules.length }) },
+            after: { cleared: employeeIds.length, ...(closedTypes.length && { leaveTypesSwitchedOff: closedTypes.map((t) => t.code) }) },
+          },
+          tx,
+        );
+      },
+      { timeout: 60_000 },
+    );
+
+    // Their own weekly offs are gone: those days follow the next level again.
+    let note = "";
+    if (rules.length && employeeIds.length) {
+      const from = rules.map((r) => dbToYmd(r.effectiveFrom)).sort()[0]!;
+      const today = istDate();
+      await recomputeEmployees(from, today, { employeeIds, includeLocked: actor.isSuperAdmin });
+      note = await recountNote(from < addDays(today, -MAX_RECOMPUTE_DAYS) ? addDays(today, -MAX_RECOMPUTE_DAYS) : from, null, actor.id, `${label} deleted`);
+    }
     revalidateSettings();
     revalidatePath("/employees");
-    return ok(`${row.name} deleted`);
+    revalidatePath("/muster");
+    const parts = [`${row.name} deleted`];
+    if (current.length) parts.push(`${current.length} ${current.length === 1 ? "person has" : "people have"} no ${kind} now`);
+    if (closedTypes.length) parts.push(`${closedTypes.map((t) => t.code).join(", ")} switched off (only ${row.name} could use ${closedTypes.length === 1 ? "it" : "them"})`);
+    return ok(parts.join(" · ") + note);
   });
 }
 

@@ -26,7 +26,7 @@ import { CommandPalette } from "./command-palette";
 import { InstallAppItem } from "./install-app";
 import { NotificationBell, type BellItem } from "./notification-bell";
 import { signOutWithGoodbye } from "@/components/moments/session-moments";
-import { ProfileDialog } from "./profile-dialog";
+import { MyProfileSheet } from "@/components/access/my-profile-sheet";
 
 /** `access` is optional: without it the command palette asks the server once when first opened. */
 export function TopBar({ name, email, notifications, access }: { name: string; email: string; notifications: BellItem[]; access?: NavAccess }) {
@@ -79,7 +79,7 @@ export function TopBar({ name, email, notifications, access }: { name: string; e
             <DropdownMenuSeparator />
             <InstallAppItem />
             <DropdownMenuItem onSelect={() => setProfileOpen(true)}>
-              <UserPen /> Edit profile
+              <UserPen /> My profile
             </DropdownMenuItem>
             <DropdownMenuItem asChild>
               <Link href="/change-password">
@@ -98,7 +98,7 @@ export function TopBar({ name, email, notifications, access }: { name: string; e
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        <ProfileDialog open={profileOpen} onOpenChange={setProfileOpen} name={name} email={email} />
+        <MyProfileSheet open={profileOpen} onOpenChange={setProfileOpen} />
       </div>
     </header>
   );

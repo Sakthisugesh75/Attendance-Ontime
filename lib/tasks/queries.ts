@@ -4,7 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { hasPermission, scopeEmployeeIds, type SessionUser } from "@/lib/session";
 import { addDays, dbToYmd, istDate, istMidnight } from "@/lib/time";
 import { parseOptions, parseValues, toneOf, type FieldKind, type TaskFieldDef, type TaskListParams } from "@/lib/validations/tasks";
-import { assignableIds, assignsOthers, compareTasks, dueState, taskRights, weekRange, type StaffLink } from "./rules";
+import { assignableIds, assignsOthers, canChangeComment, compareTasks, dueState, managesTask, taskRights, weekRange, type StaffLink } from "./rules";
 
 // ---- Defaults ------------------------------------------------------------------------
 
@@ -212,19 +212,58 @@ export async function taskDetail(user: SessionUser, ctx: AssignContext, id: numb
   if (!t) return null;
   const row = toRow(t, user, ctx, istDate());
   if (!row.rights.view) return null;
+  const manages = managesTask(user, t, ctx);
   return {
     ...row,
-    activity: t.activity.map((a) => ({
-      id: a.id,
-      kind: a.kind,
-      actorName: a.actorName,
-      body: a.body,
-      meta: (a.meta ?? null) as Record<string, unknown> | null,
-      at: a.createdAt.toISOString(),
-    })),
+    activity: t.activity.map((a) => {
+      const meta = (a.meta ?? null) as Record<string, unknown> | null;
+      return {
+        id: a.id,
+        kind: a.kind,
+        actorName: a.actorName,
+        body: a.body,
+        meta,
+        at: a.createdAt.toISOString(),
+        /** A comment changed after it was written */
+        edited: a.kind === "COMMENT" && !!meta?.editedAt,
+        /** The viewer may edit or delete this comment */
+        canChange: canChangeComment(user, a, manages),
+      };
+    }),
   };
 }
 export type TaskDetail = NonNullable<Awaited<ReturnType<typeof taskDetail>>>;
+
+/** Deleted tasks a task admin can bring back or remove for good (newest deletion first). */
+export async function listDeletedTasks(user: SessionUser, ctx: AssignContext, q?: string) {
+  if (!user.isSuperAdmin && !hasPermission(user, "tasks.manage")) return [];
+  const rows = await prisma.task.findMany({
+    where: { deletedAt: { not: null }, ...(ctx.reach !== null && !user.isSuperAdmin && { assigneeId: { in: ctx.reach } }), ...(q && { title: { contains: q } }) },
+    include: taskInclude,
+    orderBy: { deletedAt: "desc" },
+    take: TASK_LIST_LIMIT,
+  });
+  // Who deleted each one, from the audit log.
+  const logs = rows.length
+    ? await prisma.auditLog.findMany({
+        where: { entity: "Task", action: "DELETE", entityId: { in: rows.map((r) => String(r.id)) } },
+        orderBy: { createdAt: "desc" },
+        select: { entityId: true, actor: { select: { name: true, email: true, employee: { select: { fullName: true } } } } },
+      })
+    : [];
+  const by = new Map<string, string>();
+  for (const l of logs) if (l.entityId && !by.has(l.entityId)) by.set(l.entityId, l.actor?.employee?.fullName || l.actor?.name || l.actor?.email || "Someone");
+  return rows.map((t) => ({
+    id: t.id,
+    title: t.title,
+    stage: t.stage,
+    assignee: { id: t.assignee.id, name: t.assignee.fullName, code: t.assignee.code },
+    createdByName: t.createdByName,
+    deletedAt: t.deletedAt!.toISOString(),
+    deletedBy: by.get(String(t.id)) ?? null,
+  }));
+}
+export type DeletedTaskRow = Awaited<ReturnType<typeof listDeletedTasks>>[number];
 
 // ---- Recurring ----------------------------------------------------------------------
 

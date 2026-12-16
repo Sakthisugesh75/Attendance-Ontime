@@ -1,7 +1,7 @@
 "use client";
 
 import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from "@tanstack/react-table";
-import { ChevronLeft, ChevronRight, Loader2, Search, UsersRound, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Loader2, Search, UserPlus, UsersRound, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState, useTransition } from "react";
@@ -18,6 +18,7 @@ import * as T from "@/components/reports/table-styles";
 import { cn } from "@/lib/utils";
 import { ACCESS_PAGE_SIZE, type AccessParams } from "@/lib/validations/access";
 import { OnlineDot, Presence, SignInStatusBadge } from "./presence";
+import { UserAccountSheet } from "./user-account-sheet";
 import { blockedReason, ChangeRoleDialog, UserActions, type ActionActor } from "./user-actions";
 
 type List = Awaited<ReturnType<typeof listAccessUsers>>;
@@ -116,6 +117,7 @@ export function UsersView({ list, roles, params, actor }: { list: List; roles: R
   const searchParams = useSearchParams();
   const [pending, start] = useTransition();
   const [q, setQ] = useState(params.q);
+  const [creating, setCreating] = useState(false);
 
   const setParams = (patch: Partial<Record<"q" | "role" | "status" | "page", string | number | undefined>>) => {
     const next = new URLSearchParams(searchParams.toString());
@@ -219,7 +221,11 @@ export function UsersView({ list, roles, params, actor }: { list: List; roles: R
           {list.counts.online > 0 && <OnlineDot />}
           <span className="tabular-nums">{list.counts.online}</span> online now
         </span>
+        <Button className="max-sm:h-11 max-sm:w-full" onClick={() => setCreating(true)}>
+          <UserPlus /> New sign-in account
+        </Button>
       </div>
+      <UserAccountSheet open={creating} onOpenChange={setCreating} user={null} roles={roles} actor={actor} />
 
       {list.rows.length === 0 ? (
         <EmptyState icon={UsersRound} title={filtered ? "No one matches these filters" : "No sign-in accounts yet"}>

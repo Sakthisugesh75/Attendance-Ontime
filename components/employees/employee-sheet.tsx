@@ -29,9 +29,11 @@ export interface RoleAccess {
   userId: number;
 }
 
-function defaults(options: EmployeeFormOptions, employee?: EmployeeDetail | null): EmployeeInput {
+function defaults(options: EmployeeFormOptions, employee?: EmployeeDetail | null, username?: string | null): EmployeeInput {
   if (employee) {
     return {
+      code: employee.code,
+      username: username ?? "",
       fullName: employee.fullName,
       phone: employee.phone,
       email: employee.email,
@@ -53,6 +55,8 @@ function defaults(options: EmployeeFormOptions, employee?: EmployeeDetail | null
     };
   }
   return {
+    code: "",
+    username: "",
     fullName: "",
     phone: "",
     email: "",
@@ -79,6 +83,8 @@ export function EmployeeSheet({
   onOpenChange,
   options,
   employee,
+  username,
+  removed,
   access,
 }: {
   open: boolean;
@@ -86,6 +92,10 @@ export function EmployeeSheet({
   options: EmployeeFormOptions;
   /** Present when editing */
   employee?: EmployeeDetail | null;
+  /** Their current sign-in name, when editing */
+  username?: string | null;
+  /** Editing someone in the removed list */
+  removed?: boolean;
   access: RoleAccess;
 }) {
   const router = useRouter();
@@ -95,16 +105,16 @@ export function EmployeeSheet({
   const [temp, setTemp] = useState<{ password: string; name: string; goTo: number | null } | null>(null);
   const editing = !!employee;
 
-  const form = useForm<EmployeeInput>({ resolver: zodResolver(employeeSchema), defaultValues: defaults(options, employee) });
+  const form = useForm<EmployeeInput>({ resolver: zodResolver(employeeSchema), defaultValues: defaults(options, employee, username) });
   const { register, control, watch, formState } = form;
   const errors = formState.errors;
 
   useEffect(() => {
     if (open) {
-      form.reset(defaults(options, employee));
+      form.reset(defaults(options, employee, username));
       setFormError("");
     }
-  }, [open, employee, options, form]);
+  }, [open, employee, username, options, form]);
 
   const status = watch("status");
   const loginEnabled = watch("login.enabled");
@@ -120,7 +130,7 @@ export function EmployeeSheet({
   const ownAccount = !!employee?.user && employee.user.id === access.userId;
   // Roles offered: the Super Admin role only to a Super Admin.
   const roles = options.roles.filter((r) => r.systemKey !== "SUPER_ADMIN" || access.isSuperAdmin);
-  const roleLocked = !access.canAssignRoles || ownAccount;
+  const roleLocked = !access.canAssignRoles;
 
   const onSubmit = form.handleSubmit((values) =>
     start(async () => {
@@ -153,16 +163,25 @@ export function EmployeeSheet({
         <SheetContent className="gap-0 border-line bg-raised p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-[560px]">
           <SheetHeader className="gap-1 border-b border-line px-5 py-4 pr-14 sm:px-6">
             <SheetTitle className="text-title-3 text-ink">{editing ? `Edit ${employee!.fullName}` : "Add employee"}</SheetTitle>
-            <SheetDescription className="text-body text-ink-2">{editing ? `${employee!.code} · changes are recorded in the audit log` : `Will be created as ${options.nextCode}`}</SheetDescription>
+            <SheetDescription className="text-body text-ink-2">
+              {editing ? `${employee!.code}${removed ? " · removed" : ""} · changes are recorded in the audit log` : `Will be created as ${options.nextCode} unless you set a code`}
+            </SheetDescription>
           </SheetHeader>
 
           <form id="employee-form" onSubmit={onSubmit} noValidate className="flex-1 space-y-7 overflow-y-auto px-5 py-5 sm:px-6">
             <fieldset className="space-y-4">
               <legend className="mb-3 text-label font-semibold text-ink">Personal</legend>
-              <div className="space-y-1.5">
-                <Label htmlFor="fullName">Full name</Label>
-                <Input id="fullName" autoFocus={!editing} aria-invalid={!!errors.fullName} {...register("fullName")} />
-                {err(errors.fullName?.message)}
+              <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_10rem]">
+                <div className="space-y-1.5">
+                  <Label htmlFor="fullName">Full name</Label>
+                  <Input id="fullName" autoFocus={!editing} aria-invalid={!!errors.fullName} {...register("fullName")} />
+                  {err(errors.fullName?.message)}
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="code">Employee code</Label>
+                  <Input id="code" className="tabular-nums" placeholder={options.nextCode} aria-invalid={!!errors.code} {...register("code")} />
+                  {err(errors.code?.message)}
+                </div>
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
@@ -401,10 +420,13 @@ export function EmployeeSheet({
               <legend className="mb-3 text-label font-semibold text-ink">Sign-in</legend>
               {lockedOut ? (
                 <p className="text-body text-ink-2">This is a Super Admin&apos;s account. Only a Super Admin can change it.</p>
-              ) : ownAccount ? (
-                <p className="text-body text-ink-2">This is your own sign-in ({employee?.user?.accessRole?.name ?? "Employee"}). Someone else has to change its role.</p>
               ) : (
                 <>
+                  {ownAccount && (
+                    <p className="text-caption text-ink-3">
+                      This is your own sign-in. You can change it here; the app always keeps at least one active Super Admin.
+                    </p>
+                  )}
                   <label className="flex items-start justify-between gap-4 rounded-md border border-line p-3.5">
                     <span>
                       <span className="block text-body font-medium">Can sign in</span>
@@ -441,6 +463,15 @@ export function EmployeeSheet({
                       />
                       {err(errors.login?.accessRoleId?.message)}
                       {!access.canAssignRoles && <p className="text-caption text-ink-3">Only people who can manage access can give a role other than Employee.</p>}
+                    </div>
+                  )}
+                  {(loginEnabled || !!employee?.user) && (
+                    <div className="space-y-1.5">
+                      <Label htmlFor="username">
+                        Username <span className="font-normal text-ink-3">(optional)</span>
+                      </Label>
+                      <Input id="username" autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="e.g. priya.k" className="w-full sm:w-80" aria-invalid={!!errors.username} {...register("username")} />
+                      {errors.username ? err(errors.username.message) : <p className="text-caption text-ink-3">They can sign in with it instead of their email or phone. Letters, digits, dots, dashes and underscores.</p>}
                     </div>
                   )}
                 </>

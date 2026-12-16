@@ -41,7 +41,7 @@ export default async function PayrollPage({ searchParams }: { searchParams: Prom
     const [components, settings, rules] = await Promise.all([componentRows(), payrollSettings(), getSetting("statutory")]);
     return (
       <PayrollFrame view={view}>
-        <SetupPanel components={components} settings={settings} rules={rules} />
+        <SetupPanel components={components} settings={settings} rules={rules} superAdmin={user.isSuperAdmin} />
       </PayrollFrame>
     );
   }
@@ -58,7 +58,7 @@ export default async function PayrollPage({ searchParams }: { searchParams: Prom
   const [run, missing, recent, settings] = await Promise.all([runForMonth(month, reach), missingSalaries(month, reach), recentRuns(), payrollSettings()]);
   return (
     <PayrollFrame view="run">
-      <RunPanel month={month} current={current} run={run} missing={missing} recent={recent} lockFrom={lockNotBefore(month, istDate(), settings.lockFromDay)} />
+      <RunPanel month={month} current={current} run={run} missing={missing} recent={recent} lockFrom={lockNotBefore(month, istDate(), settings.lockFromDay)} superAdmin={user.isSuperAdmin} />
     </PayrollFrame>
   );
 }

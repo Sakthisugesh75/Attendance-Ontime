@@ -1,7 +1,7 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { CalendarMinus, CalendarPlus, CircleCheck, Hourglass, Loader2, Undo2, X } from "lucide-react";
+import { CalendarMinus, CalendarPlus, CircleCheck, Hourglass, Loader2, Pencil, Trash2, Undo2, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useMemo, useState, useTransition } from "react";
 import { Controller, useForm, type FieldPath } from "react-hook-form";
@@ -35,10 +35,13 @@ export function WorkingWeekSection({ data }: { data: WorkingWeekData }) {
   const [pending, start] = useTransition();
   const current = data.rules.find((r) => r.id === data.currentId) ?? null;
   const firstOfNextMonth = `${nextMonth(data.today.slice(0, 7))}-01`;
+  // A rule picked from the history to change in place (same start date).
+  const [editRule, setEditRule] = useState<WorkingWeekData["rules"][number] | null>(null);
+  const base = editRule ?? current;
   const defaults: WeeklyOffInput = {
-    saturday: current?.policy?.saturday ?? "ALT_2_4",
-    sundayOff: current?.policy?.sundayOff ?? true,
-    effectiveFrom: firstOfNextMonth,
+    saturday: base?.policy?.saturday ?? "ALT_2_4",
+    sundayOff: base?.policy?.sundayOff ?? true,
+    effectiveFrom: editRule ? editRule.effectiveFrom : firstOfNextMonth,
   };
   const form = useForm<WeeklyOffInput>({ resolver: zodResolver(weeklyOffSchema), values: defaults });
   const { control, register, watch, formState } = form;
@@ -66,7 +69,7 @@ export function WorkingWeekSection({ data }: { data: WorkingWeekData }) {
         return;
       }
       toast.success(res.message);
-      form.reset(defaults);
+      setEditRule(null);
       router.refresh();
     }),
   );
@@ -87,6 +90,16 @@ export function WorkingWeekSection({ data }: { data: WorkingWeekData }) {
           }
         >
           <SettingsCard>
+            {editRule && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed border-line px-3.5 py-2.5">
+                <p className="text-body text-ink-2">
+                  Changing the policy that started on <span className="font-medium text-ink tabular-nums">{formatDate(editRule.effectiveFrom)}</span>. Its days are worked out again.
+                </p>
+                <Button type="button" variant="ghost" size="sm" onClick={() => setEditRule(null)}>
+                  Stop changing
+                </Button>
+              </div>
+            )}
             <div className="space-y-2.5">
               <Label id="sat-label">Saturdays</Label>
               <Controller
@@ -151,7 +164,16 @@ export function WorkingWeekSection({ data }: { data: WorkingWeekData }) {
             </div>
           </SettingsCard>
         </SettingsSection>
-        <SaveBar form="weekly-off-form" show={!!changed} pending={pending} onDiscard={() => form.reset(defaults)} label={validFrom > data.today ? "Schedule change" : "Apply change"} />
+        <SaveBar
+          form="weekly-off-form"
+          show={!!changed}
+          pending={pending}
+          onDiscard={() => {
+            setEditRule(null);
+            form.reset(defaults);
+          }}
+          label={validFrom > data.today ? "Schedule change" : "Apply change"}
+        />
       </form>
 
       <SettingsSection title="Preview" description={changed ? "How the next two months look with the policy you picked." : "How the next two months look under the current policy."} aside={<PreviewLegend />}>
@@ -164,7 +186,7 @@ export function WorkingWeekSection({ data }: { data: WorkingWeekData }) {
 
       <CustomDates data={data} />
 
-      <SettingsSection title="History" description="Every weekly-off policy, newest first. Rules that have started are kept so old months stay correct.">
+      <SettingsSection title="History" description="Every weekly-off policy, newest first. Changing or deleting one that has started works its days out again.">
         <SettingsCard className="p-0 sm:p-0">
           <ol className="relative">
             {data.rules.map((r, i) => {
@@ -199,6 +221,34 @@ export function WorkingWeekSection({ data }: { data: WorkingWeekData }) {
                         ` · ${r.customOffDates.length} custom off, ${r.customWorkDates.length} custom working`}
                     </p>
                   </div>
+                  {!scheduled && (
+                    <span className="flex shrink-0 flex-wrap items-start justify-end gap-1">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          setEditRule(r);
+                          document.getElementById("weekly-off-form")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                        }}
+                      >
+                        <Pencil /> Change
+                      </Button>
+                      <ConfirmButton
+                        title="Delete this policy?"
+                        description={`${r.label} from ${formatDate(r.effectiveFrom)} is removed${i < data.rules.length - 1 ? " and the policy before it covers those days again" : ", so those days have no weekly offs"}. The days are worked out again and approved leaves over them are counted again.`}
+                        confirmLabel="Delete policy"
+                        action={() => deleteScheduledRule(r.id)}
+                        onDone={() => router.refresh()}
+                        variant="ghost"
+                        size="sm"
+                        className="text-ink-3 hover:text-danger"
+                        aria-label={`Delete the policy from ${formatDate(r.effectiveFrom)}`}
+                      >
+                        <Trash2 />
+                      </ConfirmButton>
+                    </span>
+                  )}
                   {scheduled && (
                     <ConfirmButton
                       title="Withdraw this scheduled policy?"

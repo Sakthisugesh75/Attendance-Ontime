@@ -3,12 +3,15 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Presence, SignInStatusBadge } from "@/components/access/presence";
 import { UserActions } from "@/components/access/user-actions";
+import { UserDevices } from "@/components/access/user-devices";
 import { UserTimeline } from "@/components/access/user-timeline";
 import { EmployeeAvatar } from "@/components/employees/employee-avatar";
 import { Panel } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
-import { getAccessUser, roleOptions, userTimeline } from "@/lib/access/queries";
+import { getAccessUser, roleOptions, userDevices, userTimeline } from "@/lib/access/queries";
 import { canReachEmployee, hasPermission, requirePermission, scopeEmployeeIds } from "@/lib/session";
+import { prisma } from "@/lib/prisma";
+import { userActionError } from "@/lib/validations/access";
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
   const id = Number((await params).id);
@@ -29,7 +32,13 @@ export default async function AccessUserPage({ params, searchParams }: { params:
   // Outside the viewer's team or branches: as if it didn't exist (accounts without an employee record only for those who reach everyone).
   const inReach = user.employeeId ? await canReachEmployee(me, user.employeeId) : (await scopeEmployeeIds(me)) === null;
   if (!inReach) notFound();
-  const [roles, timeline] = await Promise.all([roleOptions(), userTimeline(id, page, hasPermission(me, "audit.view"))]);
+  const [roles, timeline, devices, activeSuperAdmins] = await Promise.all([
+    roleOptions(),
+    userTimeline(id, page, hasPermission(me, "audit.view")),
+    userDevices(id),
+    prisma.user.count({ where: { role: "SUPER_ADMIN", isActive: true } }),
+  ]);
+  const actor = { id: me.id, isSuperAdmin: me.isSuperAdmin, activeSuperAdmins };
 
   const details = [
     { icon: AtSign, label: "Username", value: user.username ? `@${user.username}` : null, mono: true },
@@ -65,7 +74,7 @@ export default async function AccessUserPage({ params, searchParams }: { params:
               <Presence online={user.online} lastSeenAgo={user.lastSeenAgo} />
             </div>
           </div>
-          <UserActions user={user} actor={{ id: me.id, isSuperAdmin: me.isSuperAdmin }} roles={roles} showActivityLink={false} layout="bar" />
+          <UserActions user={user} actor={actor} roles={roles} showActivityLink={false} layout="bar" afterDeleteHref="/access?tab=users" />
         </div>
         <dl className="grid border-t border-line sm:grid-cols-2 lg:grid-cols-3">
           {details.map((d) => (
@@ -87,6 +96,10 @@ export default async function AccessUserPage({ params, searchParams }: { params:
           ))}
         </dl>
       </section>
+
+      <Panel title="Mobile app phones" description="Remove a phone to sign the app out on it, for example when it's lost or replaced. Removed phones can be deleted from the list.">
+        <UserDevices userId={user.id} name={user.name} devices={devices} blocked={userActionError(actor, user, "phone", { activeSuperAdmins: Number.POSITIVE_INFINITY })} />
+      </Panel>
 
       <Panel
         title="Activity timeline"

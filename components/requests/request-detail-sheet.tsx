@@ -1,6 +1,6 @@
 "use client";
 
-import { Ban, Check, CircleAlert, CircleCheck, CircleX, ClipboardPen, Hourglass, Loader2, TriangleAlert, X } from "lucide-react";
+import { Ban, Check, CircleAlert, CircleCheck, CircleX, ClipboardPen, Hourglass, Loader2, Pencil, RotateCcw, Trash2, TriangleAlert, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, useTransition } from "react";
 import { toast } from "sonner";
@@ -8,19 +8,21 @@ import { StatusChip } from "@/components/attendance/status-chip";
 import { EmployeeAvatar } from "@/components/employees/employee-avatar";
 import { Button } from "@/components/ui/button";
 import { showMoment } from "@/components/moments/moment-host";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Sheet, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
-import { decideRequests, loadRequestDetail } from "@/lib/actions/requests";
+import { decideRequests, deleteRequest, loadEditOptions, loadRequestDetail, reopenRequest, revokeRequest, type EditOptions } from "@/lib/actions/requests";
 import { decisionMoment } from "@/lib/moments";
-import type { RequestDetail } from "@/lib/requests";
+import type { RequestDetail, RequestRow } from "@/lib/requests";
 import type { AttendanceStatus } from "@prisma/client";
 import { formatDate, WEEKDAYS, weekdayOf } from "@/lib/time";
 import { canDecideStep, isFirstStepApproval, waitingLabel, type ApproverLevel } from "@/lib/approval-flow";
 import { cn } from "@/lib/utils";
 import { fmtNum, formatMinutes, minutesBetween, REQUEST_STATUS_META } from "@/lib/validations/requests";
 import { AttachmentLink, requestWhen } from "./request-meta";
+import { RequestSheet } from "./request-sheet";
 import { DrawerContent, drawerBody, drawerDescription, drawerFooter, drawerHeader, drawerTitle } from "./drawer";
 import { RequestStatusChip, RequestTypeChip } from "./request-chips";
 
@@ -46,6 +48,12 @@ export function RequestDetailSheet({
   const [pending, start] = useTransition();
   const [deciding, setDeciding] = useState<"APPROVE" | "REJECT" | null>(null);
   const [moreReason, setMoreReason] = useState(false);
+  // Admin changes: edit (in the request sheet), cancel an approved one, reopen, delete.
+  const [canManage, setCanManage] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [editing, setEditing] = useState<EditOptions | null>(null);
+  const [loadingEdit, setLoadingEdit] = useState(false);
+  const [confirm, setConfirm] = useState<ManageAction | null>(null);
 
   useEffect(() => {
     if (id === null) return;
@@ -55,15 +63,27 @@ export function RequestDetailSheet({
     setComment("");
     setCommentError("");
     setMoreReason(false);
+    setCanManage(false);
     loadRequestDetail(id).then((res) => {
       if (!live) return;
-      if (res.ok) setDetail(res.detail);
-      else setLoadError(res.error);
+      if (res.ok) {
+        setDetail(res.detail);
+        setCanManage(res.canManage);
+      } else setLoadError(res.error);
     });
     return () => {
       live = false;
     };
-  }, [id]);
+  }, [id, reloadKey]);
+
+  const startEdit = async () => {
+    if (!detail) return;
+    setLoadingEdit(true);
+    const res = await loadEditOptions(detail.request.id);
+    setLoadingEdit(false);
+    if (!res.ok) return void toast.error(res.error);
+    setEditing(res);
+  };
 
   const r = detail?.request;
   const open = r ? r.status === "PENDING" || r.status === "CANCEL_REQUESTED" : false;
@@ -98,7 +118,8 @@ export function RequestDetailSheet({
   const DecidedIcon = r ? DECIDED_ICON[r.status] : CircleCheck;
 
   return (
-    <Sheet open={id !== null} onOpenChange={(o) => !o && onClose()}>
+    <>
+    <Sheet open={id !== null && !editing} onOpenChange={(o) => !o && onClose()}>
       <DrawerContent aria-busy={!detail && !loadError}>
         <SheetHeader className={drawerHeader}>
           <SheetTitle className={drawerTitle}>{r ? `${r.leaveType?.name ?? REQUEST_LABEL[r.type]} request` : "Request"}</SheetTitle>
@@ -303,6 +324,34 @@ export function RequestDetailSheet({
                 </div>
               )}
               {open && own && <p className="rounded-md bg-sunken px-3 py-2.5 text-body text-ink-2">This is your own request. Another approver has to decide it.</p>}
+
+              {canManage && (
+                <section aria-labelledby="manage-title" className="space-y-2 border-t border-line pt-4">
+                  <h3 id="manage-title" className="text-label text-ink">
+                    Change this request
+                  </h3>
+                  <div className="flex flex-wrap gap-2">
+                    <Button variant="outline" size="sm" className="max-md:h-11" onClick={startEdit} disabled={loadingEdit || pending} aria-busy={loadingEdit || undefined}>
+                      {loadingEdit ? <Loader2 className="animate-spin" /> : <Pencil />}
+                      Edit
+                    </Button>
+                    {(r.status === "APPROVED" || r.status === "CANCEL_REQUESTED") && (
+                      <Button variant="outline" size="sm" className="max-md:h-11" onClick={() => setConfirm("revoke")} disabled={pending}>
+                        <Ban /> Cancel request
+                      </Button>
+                    )}
+                    {(r.status === "REJECTED" || r.status === "CANCELLED") && (
+                      <Button variant="outline" size="sm" className="max-md:h-11" onClick={() => setConfirm("reopen")} disabled={pending}>
+                        <RotateCcw /> Reopen
+                      </Button>
+                    )}
+                    <Button variant="ghost" size="sm" className="text-danger hover:text-danger max-md:h-11" onClick={() => setConfirm("delete")} disabled={pending}>
+                      <Trash2 /> Delete
+                    </Button>
+                  </div>
+                  <p className="text-caption text-ink-3">Every change is kept in the audit log and the employee is told.</p>
+                </section>
+              )}
             </>
           )}
         </div>
@@ -321,6 +370,128 @@ export function RequestDetailSheet({
         )}
       </DrawerContent>
     </Sheet>
+
+    {editing && r && (
+      <RequestSheet
+        open
+        onOpenChange={(o) => !o && setEditing(null)}
+        options={editing.options}
+        edit={{
+          id: r.id,
+          values: editing.values,
+          employeeName: editing.employee.name,
+          statusLabel: REQUEST_STATUS_META[editing.status].label,
+          approved: editing.status === "APPROVED" || editing.status === "CANCEL_REQUESTED",
+          holdsDates: editing.status === "PENDING" || editing.status === "APPROVED" || editing.status === "CANCEL_REQUESTED",
+          hasAttachment: editing.hasAttachment,
+          onSaved: () => setReloadKey((k) => k + 1),
+        }}
+      />
+    )}
+
+    {r && (
+      <ManageDialog
+        action={confirm}
+        request={r}
+        onOpenChange={(o) => !o && setConfirm(null)}
+        onDone={(action) => {
+          setConfirm(null);
+          if (action === "delete") onClose();
+          else setReloadKey((k) => k + 1);
+          router.refresh();
+        }}
+      />
+    )}
+    </>
+  );
+}
+
+type ManageAction = "revoke" | "reopen" | "delete";
+
+const MANAGE_COPY: Record<ManageAction, { title: string; body: (r: RequestRow) => string; button: string }> = {
+  revoke: {
+    title: "Cancel this approved request?",
+    body: (r) =>
+      r.type === "LEAVE"
+        ? "The leave days go back to the balance and the attendance for those days is worked out again."
+        : r.type === "REGULARIZATION"
+          ? "The punch fix is taken back: the day's punches return to what they were before it, and the day is worked out again."
+          : "The attendance for those days is worked out again without it.",
+    button: "Cancel request",
+  },
+  reopen: {
+    title: "Reopen this request?",
+    body: () => "It goes back to pending and waits for a decision again. Dates, balance and limits are checked as for a new request.",
+    button: "Reopen",
+  },
+  delete: {
+    title: "Delete this request for good?",
+    body: (r) =>
+      `It disappears from every list and can't be brought back.${r.status === "APPROVED" || r.status === "CANCEL_REQUESTED" ? " It's approved, so its effect is taken back first (leave days returned, punch fix undone)." : ""}`,
+    button: "Delete",
+  },
+};
+
+/** Confirms an admin change, with an optional note that goes to the audit log and the employee. */
+function ManageDialog({ action, request, onOpenChange, onDone }: { action: ManageAction | null; request: RequestRow; onOpenChange: (o: boolean) => void; onDone: (a: ManageAction) => void }) {
+  const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+  const [pending, start] = useTransition();
+  const copy = action ? MANAGE_COPY[action] : null;
+
+  useEffect(() => {
+    setNote("");
+    setError("");
+  }, [action]);
+
+  const run = () =>
+    start(async () => {
+      if (!action) return;
+      setError("");
+      const fn = action === "revoke" ? revokeRequest : action === "reopen" ? reopenRequest : deleteRequest;
+      const res = await fn(request.id, note);
+      if (!res.ok) return setError(res.error);
+      toast.success(res.message);
+      if (res.warning) toast.warning(res.warning);
+      onDone(action);
+    });
+
+  return (
+    <Dialog open={!!action} onOpenChange={(o) => !pending && onOpenChange(o)}>
+      <DialogContent className="sm:max-w-[440px]">
+        {copy && (
+          <>
+            <DialogHeader>
+              <DialogTitle className="text-title-3 text-ink">{copy.title}</DialogTitle>
+              <DialogDescription className="text-body text-ink-2">
+                {request.employee.name} · {requestWhen(request)}. {copy.body(request)}
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-1.5">
+              <Label htmlFor="manage-note">
+                Note <span className="font-normal text-ink-3">(optional)</span>
+              </Label>
+              <Textarea id="manage-note" rows={2} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Kept in the audit log and sent to the employee" />
+            </div>
+            {error && (
+              <p role="alert" className="flex gap-2 rounded-md bg-danger-subtle px-3 py-2.5 text-body text-danger">
+                <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
+                {error}
+              </p>
+            )}
+            <DialogFooter>
+              <Button variant="outline" onClick={() => onOpenChange(false)} disabled={pending}>
+                Keep as it is
+              </Button>
+              <Button variant={action === "reopen" ? "default" : "destructive"} onClick={run} disabled={pending} aria-busy={pending || undefined}>
+                {pending && <Loader2 className="animate-spin" />}
+                {copy.button}
+              </Button>
+            </DialogFooter>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }
 

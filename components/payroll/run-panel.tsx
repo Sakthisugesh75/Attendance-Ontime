@@ -10,6 +10,7 @@ import { EmptyState } from "@/components/layout/page-header";
 import * as T from "@/components/reports/table-styles";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
@@ -41,6 +42,7 @@ export function RunPanel({
   missing,
   recent,
   lockFrom,
+  superAdmin = false,
 }: {
   month: string;
   current: string;
@@ -49,6 +51,8 @@ export function RunPanel({
   recent: Recent;
   /** The date locking opens, while it hasn't yet (Payroll → Setup) */
   lockFrom: string | null;
+  /** Super Admins may change, and delete, a locked month without unlocking it */
+  superAdmin?: boolean;
 }) {
   const router = useRouter();
   const [pending, start] = useTransition();
@@ -93,9 +97,9 @@ export function RunPanel({
               <LockOpen /> Unlock
             </Button>
           )}
-          {draft && (
+          {(draft || (run?.status === "LOCKED" && superAdmin)) && (
             <Button variant="ghost" className="text-danger" disabled={pending} onClick={() => setConfirm("delete")}>
-              <Trash2 /> Delete draft
+              <Trash2 /> {draft ? "Delete draft" : "Delete month"}
             </Button>
           )}
           {slips.length > 0 && <DownloadMenu month={month} slips={slips} />}
@@ -119,6 +123,13 @@ export function RunPanel({
         <p id="lock-wait" className="text-caption text-ink-3 tabular-nums">
           Can be locked from {formatDate(lockFrom)}, once the month&apos;s attendance is complete. Change this in Setup.
         </p>
+      )}
+
+      {run?.source === "IMPORTED" && (
+        <Note>
+          This month was imported from an Excel sheet, so it can&apos;t be calculated again: there is no salary and attendance behind it to work from. Open a payslip to adjust or edit it
+          {run.status === "LOCKED" && !superAdmin ? " (unlock the month first)" : ""}, or delete the month and import the sheet again.
+        </Note>
       )}
 
       {slips.length > 0 && <RunTotals slips={slips} />}
@@ -273,18 +284,20 @@ export function RunPanel({
         </section>
       )}
 
-      <PayslipSheet payslip={open} editable={draft} onClose={() => setOpenId(null)} />
-      <ConfirmDialog kind={confirm} month={month} count={slips.length} net={sum(slips.map((p) => p.net))} onClose={() => setConfirm(null)} />
+      <PayslipSheet payslip={open} editable={draft || superAdmin} onClose={() => setOpenId(null)} />
+      <ConfirmDialog kind={confirm} month={month} count={slips.length} net={sum(slips.map((p) => p.net))} locked={run?.status === "LOCKED"} onClose={() => setConfirm(null)} />
     </div>
   );
 }
 
-function ConfirmDialog({ kind, month, count, net, onClose }: { kind: "lock" | "unlock" | "delete" | null; month: string; count: number; net: number; onClose: () => void }) {
+function ConfirmDialog({ kind, month, count, net, locked, onClose }: { kind: "lock" | "unlock" | "delete" | null; month: string; count: number; net: number; locked: boolean; onClose: () => void }) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [reason, setReason] = useState("");
+  const [typed, setTyped] = useState("");
   const [error, setError] = useState("");
   const label = monthLabel(month);
+  const lockedDelete = kind === "delete" && locked;
   const copy = {
     lock: {
       title: `Lock ${label}?`,
@@ -296,27 +309,35 @@ function ConfirmDialog({ kind, month, count, net, onClose }: { kind: "lock" | "u
       body: "Employees won't see these payslips until the month is locked again. The reason is kept in the audit log.",
       action: "Unlock",
     },
-    delete: {
-      title: `Delete the draft for ${label}?`,
-      body: "All draft payslips of this month and their adjustments are removed. You can calculate it again later.",
-      action: "Delete draft",
-    },
+    delete: lockedDelete
+      ? {
+          title: `Delete the locked payroll for ${label}?`,
+          body: `${count} final payslips, net pay ${rupees(net)} in all, are removed for good. Employees lose them from My payslips, and reports and government returns for ${label} no longer have them. This can't be undone.`,
+          action: "Delete month",
+        }
+      : {
+          title: `Delete the draft for ${label}?`,
+          body: "All draft payslips of this month and their adjustments are removed. You can calculate it again later.",
+          action: "Delete draft",
+        },
   };
   const c = kind ? copy[kind] : null;
+  const typedOk = !lockedDelete || typed.trim().toLowerCase() === label.toLowerCase();
 
   const go = () =>
     start(async () => {
       setError("");
-      const res = kind === "lock" ? await lockPayroll(month) : kind === "unlock" ? await unlockPayroll(month, reason) : await deleteDraftPayroll(month);
+      const res = kind === "lock" ? await lockPayroll(month) : kind === "unlock" ? await unlockPayroll(month, reason) : await deleteDraftPayroll(month, { confirm: typed, reason });
       if (!res.ok) return setError(res.error);
       toast.success(res.message);
       setReason("");
+      setTyped("");
       onClose();
       router.refresh();
     });
 
   return (
-    <Dialog open={!!kind} onOpenChange={(o) => !o && !pending && (setError(""), onClose())}>
+    <Dialog open={!!kind} onOpenChange={(o) => !o && !pending && (setError(""), setTyped(""), onClose())}>
       <DialogContent className="sm:max-w-[440px]">
         {c && (
           <>
@@ -330,12 +351,26 @@ function ConfirmDialog({ kind, month, count, net, onClose }: { kind: "lock" | "u
                 <Textarea id="unlock-reason" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} placeholder="e.g. Ravi's LOP was wrong" />
               </div>
             )}
+            {lockedDelete && (
+              <>
+                <div className="space-y-1.5">
+                  <Label htmlFor="delete-month-confirm">
+                    Type <span className="font-medium text-ink">{label}</span> to confirm
+                  </Label>
+                  <Input id="delete-month-confirm" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="delete-month-reason">Reason (optional)</Label>
+                  <Textarea id="delete-month-reason" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} placeholder="Kept in the audit log" />
+                </div>
+              </>
+            )}
             <FormError>{error}</FormError>
             <DialogFooter>
               <Button variant="outline" onClick={onClose} disabled={pending}>
                 Cancel
               </Button>
-              <Button variant={kind === "delete" ? "destructive" : "default"} onClick={go} disabled={pending} aria-busy={pending || undefined}>
+              <Button variant={kind === "delete" ? "destructive" : "default"} onClick={go} disabled={pending || !typedOk} aria-busy={pending || undefined}>
                 {pending && <Loader2 className="animate-spin" />}
                 {c.action}
               </Button>

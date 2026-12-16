@@ -10,6 +10,7 @@ import { signOutWithGoodbye } from "@/components/moments/session-moments";
 import { can } from "@/lib/access/permissions";
 import { currentAccess, searchEmployees, type EmployeeHit } from "@/lib/actions/search";
 import { filterPalette, navFor, type NavAccess } from "@/lib/palette";
+import { MyProfileSheet } from "@/components/access/my-profile-sheet";
 import { NAV } from "./nav";
 
 interface ActionEntry {
@@ -39,6 +40,7 @@ export function CommandPalette({ access: accessProp }: { access?: NavAccess }) {
   const { resolvedTheme, setTheme } = useTheme();
   const shortcut = useShortcutLabel();
   const [open, setOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [fetchedAccess, setFetchedAccess] = useState<NavAccess | null>(null);
   const access = accessProp ?? fetchedAccess;
@@ -109,6 +111,7 @@ export function CommandPalette({ access: accessProp }: { access?: NavAccess }) {
         { id: "act:request", label: "New request", keywords: "leave wfh permission on duty regularization apply", icon: Plus, run: () => router.push("/requests?new=1") },
         { id: "act:employee", label: "Add employee", keywords: "new staff hire create", icon: UserPlus, needsManage: true, run: () => router.push("/employees") },
         { id: "act:theme", label: "Toggle theme", keywords: "dark light mode appearance", icon: SunMoon, run: () => setTheme(resolvedTheme === "dark" ? "light" : "dark") },
+        { id: "act:profile", label: "My profile", keywords: "edit name email phone mobile username account", icon: UserRound, run: () => setProfileOpen(true) },
         { id: "act:password", label: "Change password", keywords: "security account", icon: KeyRound, run: () => router.push("/change-password") },
         { id: "act:logout", label: "Sign out", keywords: "log out logout exit", icon: LogOut, run: signOutWithGoodbye },
       ].filter((a) => !a.needsManage || canAdd),
@@ -134,6 +137,8 @@ export function CommandPalette({ access: accessProp }: { access?: NavAccess }) {
           {shortcut}
         </kbd>
       </Button>
+
+      <MyProfileSheet open={profileOpen} onOpenChange={setProfileOpen} />
 
       <CommandDialog open={open} onOpenChange={onOpenChange} title="Command palette" description="Search pages, people and actions" className="top-[12vh] overflow-hidden rounded-xl border-line bg-raised shadow-lg sm:max-w-xl">
         <Command shouldFilter={false} loop className="bg-raised">

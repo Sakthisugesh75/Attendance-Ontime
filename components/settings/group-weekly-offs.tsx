@@ -1,6 +1,6 @@
 "use client";
 
-import { Briefcase, Building2, CircleAlert, Hourglass, Loader2, Pencil, Plus, Undo2 } from "lucide-react";
+import { Briefcase, Building2, CircleAlert, Hourglass, Loader2, Pencil, Plus, Trash2, Undo2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, useTransition } from "react";
 import { toast } from "sonner";
@@ -116,6 +116,21 @@ export function GroupWeeklyOffs({ data }: { data: WorkingWeekData }) {
                       <Button variant="ghost" size="sm" onClick={() => setSheet({ open: true, group: g, resetToCompany: true })}>
                         Use company policy
                       </Button>
+                    )}
+                    {g.current && (
+                      <ConfirmButton
+                        title={`Delete ${g.name}'s policy?`}
+                        description={`${g.current.label} from ${formatDate(g.current.effectiveFrom)} is removed as if it never existed: ${g.name} follows the policy before it (or the company's) on those days, which are worked out again.`}
+                        confirmLabel="Delete policy"
+                        action={() => deleteScheduledRule(g.current!.id)}
+                        onDone={() => router.refresh()}
+                        variant="ghost"
+                        size="icon"
+                        className="text-ink-3 hover:text-danger"
+                        aria-label={`Delete the weekly-off policy for ${g.name}`}
+                      >
+                        <Trash2 />
+                      </ConfirmButton>
                     )}
                   </span>
                 </div>
@@ -289,6 +304,15 @@ function GroupSheet({ open, onOpenChange, group, resetToCompany, data }: { open:
               <span className="font-medium text-ink">{picked?.name ?? group?.name ?? "This team"}</span>: {pattern ? describePattern(pattern) : "company policy"} from {formatDate(validFrom)}
               {validFrom < data.today ? ". Past days from that date are recalculated." : "."}
             </p>
+            {group?.current && (
+              <p className="text-caption text-ink-3">
+                To correct the current policy instead of starting a new one, pick the date it started:{" "}
+                <button type="button" className="font-medium text-ink underline-offset-2 hover:underline tabular-nums" onClick={() => setFrom(group.current!.effectiveFrom)}>
+                  {formatDate(group.current.effectiveFrom)}
+                </button>
+                .
+              </p>
+            )}
           </div>
 
           <div className="space-y-2">

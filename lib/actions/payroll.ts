@@ -11,7 +11,8 @@ import { buildImportRows, codeFromHeader, duplicateRows, type ImportRow } from "
 import { employedDaysIn, employeePay, payrollSettings, payslipsUsing, type EmployeePay } from "@/lib/payroll/queries";
 import { lockNotBefore } from "@/lib/payroll/lock";
 import { computeMonth, detailsFor, payslipData, recalculate, toJson } from "@/lib/payroll/run";
-import { readAdjustments, readDetails } from "@/lib/payroll/types";
+import { payslipEditSchema, payslipTotals, type PayslipEditInput } from "@/lib/payroll/edit";
+import { readAdjustments, readDetails, readLines } from "@/lib/payroll/types";
 import { prisma } from "@/lib/prisma";
 import { actionUser, Forbidden, scopeEmployeeIds, type SessionUser } from "@/lib/session";
 import { setSetting } from "@/lib/settings";
@@ -97,9 +98,8 @@ export async function saveComponent(id: number | null, input: ComponentInput): P
     }
     const before = id ? await prisma.payComponent.findUnique({ where: { id } }) : null;
     if (id && !before) return fail("This salary part no longer exists.");
-    if (before && before.kind !== v.kind && ((await payslipsUsing(before.id)) > 0 || (await prisma.salaryLine.count({ where: { componentId: before.id } })) > 0)) {
-      return fail("This part is already in use, so it can't switch between earning and deduction. Add a new part instead.", "kind");
-    }
+    // Switching a part in use between earning and deduction is allowed (the dialog warns first):
+    // past payslips keep their printed lines; salaries and draft months use the new kind when calculated.
     await prisma.$transaction(async (tx) => {
       const c = id
         ? await tx.payComponent.update({ where: { id }, data: { ...v, slabs: v.slabs ? toJson(v.slabs) : Prisma.DbNull } })
@@ -116,13 +116,30 @@ export async function deleteComponent(id: number): Promise<PayrollResult> {
     z.number().int().positive().parse(id);
     const c = await prisma.payComponent.findUnique({ where: { id }, include: { _count: { select: { lines: true } } } });
     if (!c) return fail("This salary part no longer exists.");
-    if ((await payslipsUsing(id)) > 0) return fail(`${c.name} is on payslips. Turn it off instead so those payslips stay as they are.`);
-    if (c._count.lines) return fail(`${c.name} is in ${c._count.lines} salar${c._count.lines === 1 ? "y" : "ies"}. Turn it off instead.`);
+    const onPayslips = await payslipsUsing(id);
+    // Payslips print a copy of each line, so they keep this part either way. A Super Admin may delete
+    // a part that is in use: it comes off every salary that has it (in the audit log below).
+    if (!actor.isSuperAdmin) {
+      if (onPayslips > 0) return fail(`${c.name} is on payslips. Turn it off instead so those payslips stay as they are, or ask a Super Admin to delete it.`);
+      if (c._count.lines) return fail(`${c.name} is in ${c._count.lines} salar${c._count.lines === 1 ? "y" : "ies"}. Turn it off instead.`);
+    }
     await prisma.$transaction(async (tx) => {
+      const salaryLines = c._count.lines ? await tx.salaryLine.findMany({ where: { componentId: id }, select: { structureId: true, amount: true } }) : [];
+      if (salaryLines.length) await tx.salaryLine.deleteMany({ where: { componentId: id } });
       await tx.payComponent.delete({ where: { id } });
-      await writeAudit({ actorId: actor.id, action: "DELETE", entity: "PayComponent", entityId: id, before: { name: c.name, code: c.code } }, tx);
+      await writeAudit(
+        {
+          actorId: actor.id,
+          action: "DELETE",
+          entity: "PayComponent",
+          entityId: id,
+          before: { name: c.name, code: c.code, kind: c.kind, onPayslips, salaryLines: salaryLines.map((l) => ({ structureId: l.structureId, amount: Number(l.amount) })) },
+        },
+        tx,
+      );
     });
-    return done(`${c.name} deleted`);
+    const n = c._count.lines;
+    return done(`${c.name} deleted${n ? ` and taken off ${n} salar${n === 1 ? "y" : "ies"}` : ""}${onPayslips ? ". Payslips that print it keep it" : ""}`);
   });
 }
 
@@ -159,8 +176,8 @@ export async function savePayrollSettings(input: z.input<typeof payrollSettingsS
 export async function loadEmployeePay(employeeId: number): Promise<DataResult<EmployeePay>> {
   return guarded("loadEmployeePay", async () => {
     z.number().int().positive().parse(employeeId);
-    await manager(employeeId, { readOnly: true });
-    const data = await employeePay(employeeId);
+    const { actor } = await manager(employeeId, { readOnly: true });
+    const data = await employeePay(employeeId, { superAdmin: actor.isSuperAdmin });
     return data ? { ok: true as const, data } : { ok: false as const, error: "This person no longer exists." };
   });
 }
@@ -174,7 +191,9 @@ export async function saveSalary(employeeId: number, input: SalaryInput): Promis
     const v = parsed.data;
     const e = await prisma.employee.findFirst({ where: { id: employeeId, deletedAt: null }, select: { fullName: true, joiningDate: true } });
     if (!e) return fail("This person no longer exists.");
-    const locked = await prisma.payrollRun.findFirst({ where: { status: "LOCKED", month: { gte: v.effectiveFrom.slice(0, 7) }, payslips: { some: { employeeId } } }, select: { month: true } });
+    // Locked payslips are copies, so a new salary never changes them. Others pick a date after the
+    // last locked month so the salary history keeps explaining those payslips; a Super Admin may not.
+    const locked = actor.isSuperAdmin ? null : await prisma.payrollRun.findFirst({ where: { status: "LOCKED", month: { gte: v.effectiveFrom.slice(0, 7) }, payslips: { some: { employeeId } } }, select: { month: true } });
     if (locked) return fail(`${monthLabel(locked.month)} is already locked for ${e.fullName}. Pick a date after it.`, "effectiveFrom");
     const parts = await prisma.payComponent.findMany({ where: { isActive: true, calc: "FIXED" }, select: { id: true, name: true, isBasic: true, kind: true } });
     const allowed = new Set(parts.map((p) => p.id));
@@ -219,8 +238,8 @@ export async function deleteSalary(structureId: number): Promise<PayrollResult> 
     if (!s) return fail("This salary no longer exists.");
     const { actor } = await manager(s.employeeId);
     const month = s.effectiveFrom.toISOString().slice(0, 7);
-    const locked = await prisma.payrollRun.findFirst({ where: { status: "LOCKED", month: { gte: month }, payslips: { some: { employeeId: s.employeeId } } } });
-    if (locked) return fail("Locked payslips were worked out from this salary, so it stays. Add a new salary instead.");
+    const locked = actor.isSuperAdmin ? null : await prisma.payrollRun.findFirst({ where: { status: "LOCKED", month: { gte: month }, payslips: { some: { employeeId: s.employeeId } } } });
+    if (locked) return fail("Locked payslips were worked out from this salary, so it stays. Add a new salary instead, or ask a Super Admin.");
     await prisma.$transaction(async (tx) => {
       await tx.salaryStructure.delete({ where: { id: structureId } });
       await writeAudit({ actorId: actor.id, action: "DELETE", entity: "SalaryStructure", entityId: structureId, before: { employee: s.employee.fullName, effectiveFrom: s.effectiveFrom.toISOString().slice(0, 10), lines: s.lines.map((l) => ({ componentId: l.componentId, amount: Number(l.amount) })) } }, tx);
@@ -300,28 +319,62 @@ async function stillDraft(tx: Prisma.TransactionClient, runId: number): Promise<
   return rows[0]?.status === "DRAFT";
 }
 
-async function draftPayslip(payslipId: number) {
+/**
+ * A payslip HR may change: its month is a draft, or the actor is a Super Admin (who may change a
+ * locked month's payslips without unlocking it; everyone else unlocks first).
+ */
+async function changeablePayslip(payslipId: number) {
   z.number().int().positive().parse(payslipId);
   const p = await prisma.payslip.findUnique({ where: { id: payslipId }, include: { run: true } });
   if (!p) throw new Forbidden("This payslip no longer exists.");
   const ctx = await manager(p.employeeId);
-  if (p.run.status === "LOCKED") throw new Forbidden(`${monthLabel(p.run.month)} is locked. Unlock it to make changes.`);
+  if (p.run.status === "LOCKED" && !ctx.actor.isSuperAdmin) throw new Forbidden(`${monthLabel(p.run.month)} is locked. Unlock it to make changes.`);
   return { p, ...ctx };
 }
 
+/** Inside the change's transaction: a draft must still be a draft (a Super Admin may change a locked month). */
+async function guardDraft(tx: Prisma.TransactionClient, runId: number, actor: SessionUser) {
+  if (!actor.isSuperAdmin && !(await stillDraft(tx, runId))) throw new Forbidden(LOCKED_MEANWHILE);
+}
+
+const maskDetails = <T extends { accountNumber?: string | null }>(d: T) => ({ ...d, accountNumber: d.accountNumber ? `…${d.accountNumber.slice(-4)}` : null });
+
 async function saveAdjustments(payslipId: number, change: (list: Adjustment[]) => Adjustment[], what: (list: Adjustment[]) => unknown) {
-  const { p, actor } = await draftPayslip(payslipId);
+  const { p, actor } = await changeablePayslip(payslipId);
   const details = readDetails(p.details);
   const before = readAdjustments(p.adjustments);
   const next = change(before);
   const re = recalculate(details, next);
-  if (!re) return fail("Imported payslips can't be changed here. Fix the sheet and import it again.");
+  // Imported or hand-edited payslips have no saved inputs to work out again: the adjustments change
+  // gross, deductions and net directly (an imported gross may not be the sum of its lines).
+  const kindSum = (list: Adjustment[], k: Adjustment["kind"]) => list.filter((a) => a.kind === k).reduce((s, a) => s + a.amount, 0);
+  const dE = kindSum(next, "EARNING") - kindSum(before, "EARNING");
+  const dD = kindSum(next, "DEDUCTION") - kindSum(before, "DEDUCTION");
+  const data = re
+    ? { ...payslipData(re.result), adjustments: next.length ? toJson(next) : Prisma.DbNull, details: toJson(re.details) }
+    : {
+        gross: sum([Number(p.gross), dE]),
+        deductions: sum([Number(p.deductions), dD]),
+        net: Math.max(0, sum([Number(p.net), dE, -dD])),
+        adjustments: next.length ? toJson(next) : Prisma.DbNull,
+      };
+  const net = Number(data.net);
   await prisma.$transaction(async (tx) => {
-    if (!(await stillDraft(tx, p.runId))) throw new Forbidden(LOCKED_MEANWHILE);
-    await tx.payslip.update({ where: { id: p.id }, data: { ...payslipData(re.result), adjustments: next.length ? toJson(next) : Prisma.DbNull, details: toJson(re.details) } });
-    await writeAudit({ actorId: actor.id, action: "PAYSLIP_ADJUST", entity: "Payslip", entityId: p.id, before: { adjustments: before, net: Number(p.net) }, after: { employee: details.name, month: p.run.month, change: what(before), net: re.result.net } }, tx);
+    await guardDraft(tx, p.runId, actor);
+    await tx.payslip.update({ where: { id: p.id }, data });
+    await writeAudit(
+      {
+        actorId: actor.id,
+        action: "PAYSLIP_ADJUST",
+        entity: "Payslip",
+        entityId: p.id,
+        before: { adjustments: before, net: Number(p.net) },
+        after: { employee: details.name, month: p.run.month, change: what(before), net, ...(p.run.status === "LOCKED" && { lockedMonth: true }) },
+      },
+      tx,
+    );
   });
-  return done(`Net pay is now ${formatRupees(re.result.net)}`);
+  return done(`Net pay is now ${formatRupees(net)}`);
 }
 
 export async function addAdjustment(payslipId: number, input: AdjustmentInput): Promise<PayrollResult> {
@@ -351,6 +404,88 @@ export async function removeAdjustment(payslipId: number, index: number): Promis
       },
       (list) => ({ removed: list[index] }),
     );
+  });
+}
+
+/**
+ * Edits a payslip by hand: days, every line, and the name, job and bank numbers it prints.
+ * Gross, deductions and net are worked out again from the lines and adjustments. Once lines or
+ * days change, the payslip can't be worked out from its saved inputs any more (adjustments then
+ * change the totals directly); "Calculate again" on a draft month still replaces it.
+ */
+export async function editPayslip(payslipId: number, input: PayslipEditInput): Promise<PayrollResult> {
+  return guarded("editPayslip", async () => {
+    const parsed = payslipEditSchema.safeParse(input);
+    if (!parsed.success) return firstIssue(parsed.error);
+    const v = parsed.data;
+    const { p, actor } = await changeablePayslip(payslipId);
+    const details = readDetails(p.details);
+    const adjustments = readAdjustments(p.adjustments);
+    const oldLines = readLines(p.lines);
+    const lines = v.lines.map((l) => ({ ...l, code: l.code || "" }));
+    const totals = payslipTotals(lines, adjustments);
+    const days = { monthDays: v.monthDays, employedDays: v.employedDays, payableDays: v.payableDays, lopDays: v.lopDays, overtimeHours: v.overtimeHours };
+    const oldDays = { monthDays: Number(p.monthDays), employedDays: Number(p.employedDays), payableDays: Number(p.payableDays), lopDays: Number(p.lopDays), overtimeHours: Number(p.overtimeHours) };
+    const payChanged = JSON.stringify(lines) !== JSON.stringify(oldLines) || JSON.stringify(days) !== JSON.stringify(oldDays);
+    const { calc, ...rest } = details;
+    const nextDetails = { ...rest, ...v.details, ...(!payChanged && calc && { calc }) };
+    const snapshot = (d: typeof v.details) => maskDetails({ name: d.name, code: d.code, designation: d.designation, department: d.department, joiningDate: d.joiningDate, pan: d.pan, uan: d.uan, esiNumber: d.esiNumber, bankName: d.bankName, accountNumber: d.accountNumber, ifsc: d.ifsc });
+
+    await prisma.$transaction(async (tx) => {
+      await guardDraft(tx, p.runId, actor);
+      await tx.payslip.update({ where: { id: p.id }, data: { ...days, ...totals, lines: toJson(lines), details: toJson(nextDetails) } });
+      await writeAudit(
+        {
+          actorId: actor.id,
+          action: "PAYSLIP_EDIT",
+          entity: "Payslip",
+          entityId: p.id,
+          before: { ...oldDays, gross: Number(p.gross), deductions: Number(p.deductions), net: Number(p.net), lines: oldLines, details: snapshot(details) },
+          after: { employee: v.details.name, month: p.run.month, ...days, ...totals, lines, details: snapshot(v.details), ...(p.run.status === "LOCKED" && { lockedMonth: true }) },
+          reason: v.reason || null,
+        },
+        tx,
+      );
+    });
+    return done(`Payslip saved. Net pay is ${formatRupees(totals.net)}`);
+  });
+}
+
+/** Removes one person's payslip from a month (draft, or any month for a Super Admin). */
+export async function deletePayslip(payslipId: number, reason = ""): Promise<PayrollResult> {
+  return guarded("deletePayslip", async () => {
+    const why = z.string().trim().max(500, "Keep the reason under 500 characters").parse(reason);
+    const { p, actor } = await changeablePayslip(payslipId);
+    const details = readDetails(p.details);
+    await prisma.$transaction(async (tx) => {
+      await guardDraft(tx, p.runId, actor);
+      await tx.payslip.delete({ where: { id: p.id } });
+      await writeAudit(
+        {
+          actorId: actor.id,
+          action: "DELETE",
+          entity: "Payslip",
+          entityId: p.id,
+          before: {
+            employee: details.name,
+            code: details.code,
+            month: p.run.month,
+            status: p.run.status,
+            source: p.source,
+            gross: Number(p.gross),
+            deductions: Number(p.deductions),
+            net: Number(p.net),
+            payableDays: Number(p.payableDays),
+            lopDays: Number(p.lopDays),
+            lines: readLines(p.lines),
+            adjustments: readAdjustments(p.adjustments),
+          },
+          reason: why || null,
+        },
+        tx,
+      );
+    });
+    return done(`${details.name}'s payslip for ${monthLabel(p.run.month)} deleted`);
   });
 }
 
@@ -400,15 +535,36 @@ export async function unlockPayroll(month: string, reason: string): Promise<Payr
   });
 }
 
-export async function deleteDraftPayroll(month: string): Promise<PayrollResult> {
+/**
+ * Deletes a month's payroll with all its payslips. A draft: anyone who manages payroll for the
+ * whole run. A locked month: Super Admins only, typing the month's name (e.g. "November 2026")
+ * to confirm, since employees lose those payslips.
+ */
+export async function deleteDraftPayroll(month: string, options: { confirm?: string; reason?: string } = {}): Promise<PayrollResult> {
   return guarded("deleteDraftPayroll", async () => {
+    const opts = z.object({ confirm: z.string().max(50).default(""), reason: z.string().trim().max(500, "Keep the reason under 500 characters").default("") }).parse(options);
     const { actor, run } = await wholeRun(month);
-    if (run.status === "LOCKED") return fail(`${monthLabel(month)} is locked. Unlock it first.`);
-    await prisma.$transaction(async (tx) => {
-      await tx.payrollRun.delete({ where: { id: run.id } });
-      await writeAudit({ actorId: actor.id, action: "DELETE", entity: "PayrollRun", entityId: run.id, before: { month, source: run.source, payslips: run.payslips.length } }, tx);
+    const locked = run.status === "LOCKED";
+    if (locked && !actor.isSuperAdmin) return fail(`${monthLabel(month)} is locked. Unlock it first.`);
+    if (locked && opts.confirm.trim().toLowerCase() !== monthLabel(month).toLowerCase()) return fail(`Type ${monthLabel(month)} to confirm.`, "confirm");
+    const deleted = await prisma.$transaction(async (tx) => {
+      const r = await tx.payrollRun.deleteMany({ where: { id: run.id, ...(!actor.isSuperAdmin && { status: "DRAFT" as const }) } });
+      if (!r.count) return false;
+      await writeAudit(
+        {
+          actorId: actor.id,
+          action: "DELETE",
+          entity: "PayrollRun",
+          entityId: run.id,
+          before: { month, status: run.status, source: run.source, payslips: run.payslips.length, net: sum(run.payslips.map((p) => Number(p.net))), lockedBy: run.lockedByName },
+          reason: opts.reason || null,
+        },
+        tx,
+      );
+      return true;
     });
-    return done(`Draft for ${monthLabel(month)} deleted`);
+    if (!deleted) return fail(LOCKED_MEANWHILE);
+    return done(`${locked ? "Payroll" : "Draft"} for ${monthLabel(month)} deleted`);
   });
 }
 

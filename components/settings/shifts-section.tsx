@@ -39,9 +39,8 @@ export function ShiftsSection({ shifts }: { shifts: ShiftRow[] }) {
             const groups = groupShiftDays(s.days);
             const blocked = s.isDefault
               ? "This is the default shift. Make another shift the default first."
-              : s.assignments > 0
-                ? `${s.name} has ${s.assignments} assignment${s.assignments === 1 ? "" : "s"} (including past ones). Move those employees to another shift first so their history stays correct.`
-                : undefined;
+              : undefined;
+            const fallback = shifts.find((x) => x.isDefault)?.name ?? "the default shift";
             return (
               <article key={s.id} className="overflow-hidden rounded-xl bg-surface shadow-card">
                 <header className="flex flex-wrap items-start justify-between gap-3 px-4 pt-4 sm:px-5">
@@ -66,7 +65,11 @@ export function ShiftsSection({ shifts }: { shifts: ShiftRow[] }) {
                       aria-label={`Delete ${s.name}`}
                       title={`Delete ${s.name}?`}
                       blockedReason={blocked}
-                      description="This shift has never been assigned, so nothing else changes."
+                      description={
+                        s.assignments > 0
+                          ? `Its ${s.assignments} assignment${s.assignments === 1 ? "" : "s"} (past ones too) move to ${fallback}, and those people's days are worked out again with its timings.`
+                          : "This shift has never been assigned, so nothing else changes."
+                      }
                       confirmLabel="Delete shift"
                       action={() => deleteShift(s.id)}
                       onDone={() => router.refresh()}

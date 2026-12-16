@@ -16,9 +16,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { moveTask } from "@/lib/actions/tasks";
 import { taskStageMoment } from "@/lib/moments";
-import type { RecurrenceRow, TaskDetail, TaskRow, TaskSetup } from "@/lib/tasks/queries";
+import type { DeletedTaskRow, RecurrenceRow, TaskDetail, TaskRow, TaskSetup } from "@/lib/tasks/queries";
 import { cn } from "@/lib/utils";
 import { fieldsForType, type TaskListParams, type TaskView } from "@/lib/validations/tasks";
+import { DeletedPanel } from "./deleted-panel";
 import { fieldSummary } from "./field-inputs";
 import { RecurringPanel } from "./recurring-panel";
 import { SetupPanel } from "./setup-panel";
@@ -26,7 +27,8 @@ import { DueText, PriorityChip, StageChip } from "./task-chips";
 import { TaskDetailSheet } from "./task-detail-sheet";
 import { TaskSheet } from "./task-sheet";
 
-const TAB_LABEL: Record<TaskView, string> = { mine: "My tasks", given: "Given by me", team: "Team", recurring: "Recurring", setup: "Setup" };
+type Tab = TaskView | "deleted";
+const TAB_LABEL: Record<Tab, string> = { mine: "My tasks", given: "Given by me", team: "Team", recurring: "Recurring", setup: "Setup", deleted: "Deleted" };
 const ANY = "any";
 
 export function TasksView({
@@ -40,19 +42,22 @@ export function TasksView({
   meId,
   canCreate,
   recurrences,
+  deleted = null,
   detail,
   openNew,
 }: {
-  view: TaskView;
-  tabs: TaskView[];
+  view: Tab;
+  tabs: Tab[];
   params: TaskListParams;
-  counts: Partial<Record<TaskView, number>>;
+  counts: Partial<Record<Tab, number>>;
   rows: TaskRow[] | null;
   setup: TaskSetup;
   people: EntryEmployee[];
   meId: number | null;
   canCreate: boolean;
   recurrences: RecurrenceRow[] | null;
+  /** Task admins' Deleted tab */
+  deleted?: DeletedTaskRow[] | null;
   detail: TaskDetail | null;
   openNew: boolean;
 }) {
@@ -102,7 +107,9 @@ export function TasksView({
   const description =
     view === "setup"
       ? "Stages, task types, priorities and extra fields for everyone's tasks"
-      : view === "recurring"
+      : view === "deleted"
+        ? "Deleted tasks: bring one back, or remove it for good"
+        : view === "recurring"
         ? "Tasks given again and again: every day, every week or every month"
         : view === "given"
           ? "Tasks you gave to other people"
@@ -141,6 +148,7 @@ export function TasksView({
       )}
 
       {view === "setup" && <SetupPanel setup={setup} />}
+      {view === "deleted" && deleted && <DeletedPanel rows={deleted} q={params.q} />}
       {view === "recurring" && recurrences && <RecurringPanel rows={recurrences} setup={setup} people={people} meId={meId} />}
 
       {isList && (

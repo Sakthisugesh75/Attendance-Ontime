@@ -52,8 +52,9 @@ async function recomputeDate(ymd: string) {
   for (const e of employees) await recomputeRange(e.id, ymd, ymd);
 }
 
-/** A locked payroll month is final: no holiday can be added, moved or removed inside it. */
-async function lockBlock(dates: string[]): Promise<string | null> {
+/** A locked payroll month is final: no holiday can be added, moved or removed inside it (a Super Admin still may). */
+async function lockBlock(dates: string[], actor: SessionUser): Promise<string | null> {
+  if (actor.isSuperAdmin) return null;
   const month = await lockedMonthAmong(dates);
   return month ? `Payroll for ${monthLabel(month)} is locked, so its holidays can't change. Unlock the month in Payroll first.` : null;
 }
@@ -110,7 +111,7 @@ export async function createHoliday(input: NewHolidayInput): Promise<HolidayResu
       if (clash) takenOn.set(d, clash.name);
     }
     const free = dates.filter((d) => !takenOn.has(d));
-    const lockedMsg = await lockBlock(free);
+    const lockedMsg = await lockBlock(free, actor);
     if (lockedMsg) return fail(lockedMsg, "date");
     if (!free.length) {
       if (dates.length === 1) return fail(`${formatDate(v.date)} is already ${takenOn.get(v.date)}.`, "date");
@@ -150,7 +151,7 @@ export async function updateHoliday(id: number, input: HolidayInput): Promise<Ho
     checkBranches(actor, before.branches.map((b) => b.branchId));
     const branchIds = await validBranchIds(v.branchIds);
     checkBranches(actor, branchIds);
-    const lockedMsg = await lockBlock([dbToYmd(before.date), v.date]);
+    const lockedMsg = await lockBlock([dbToYmd(before.date), v.date], actor);
     if (lockedMsg) return fail(lockedMsg, "date");
     const clash = holidayClash(await holidaysOn([v.date]), { id, date: v.date, name: v.name, branchIds });
     if (clash) return fail(`${formatDate(v.date)} is already ${clash.name}${clash.branchIds.length ? " for some of these branches" : ""}.`, "date");
@@ -180,7 +181,7 @@ export async function deleteHoliday(id: number): Promise<HolidayResult> {
     const before = await prisma.holiday.findUnique({ where: { id }, include: { branches: { select: { branchId: true } } } });
     if (!before) return fail("This holiday no longer exists.");
     checkBranches(actor, before.branches.map((b) => b.branchId));
-    const lockedMsg = await lockBlock([dbToYmd(before.date)]);
+    const lockedMsg = await lockBlock([dbToYmd(before.date)], actor);
     if (lockedMsg) return fail(lockedMsg);
     await prisma.$transaction(async (tx) => {
       // Remove its branch links first: not every MySQL install enforces the cascade.

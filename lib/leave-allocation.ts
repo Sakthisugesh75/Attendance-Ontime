@@ -113,6 +113,9 @@ export async function refreshCarryForward(db: Db, employeeId: number, leaveTypeI
     const alloc = await loadAllocation(db, [employeeId], y);
     const row = alloc.stored(employeeId, leaveTypeId, y);
     if (!row) return;
+    // A year HR set by hand (an ADJUST in the audit log) keeps its figures, and so do the years after it.
+    const handSet = await db.auditLog.findFirst({ where: { entity: "LeaveBalance", action: "ADJUST", entityId: String(row.id) }, select: { id: true } });
+    if (handSet) return;
     const carriedForward = alloc.plan(employeeId, leaveTypeId, y).carriedForward;
     if (carriedForward === row.carriedForward) return;
     await db.leaveBalance.update({ where: { id: row.id }, data: { carriedForward } });

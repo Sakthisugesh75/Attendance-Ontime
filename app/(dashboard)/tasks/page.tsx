@@ -2,7 +2,7 @@ import { ListChecks } from "lucide-react";
 import { EmptyState, PageHeader, Panel } from "@/components/layout/page-header";
 import { TasksView } from "@/components/tasks/tasks-view";
 import { hasPermission, requireUser } from "@/lib/session";
-import { assignContext, ensureTaskDefaults, hasGivenTasks, listRecurrences, listTasks, tabCounts, taskDetail, taskSetup } from "@/lib/tasks/queries";
+import { assignContext, ensureTaskDefaults, hasGivenTasks, listDeletedTasks, listRecurrences, listTasks, tabCounts, taskDetail, taskSetup } from "@/lib/tasks/queries";
 import { taskListParams, type TaskView } from "@/lib/validations/tasks";
 
 export const metadata = { title: "Tasks" };
@@ -31,23 +31,27 @@ export default async function TasksPage({ searchParams }: { searchParams: Promis
   await ensureTaskDefaults();
   const [ctx, gaveAny, setup] = await Promise.all([assignContext(user), hasGivenTasks(user), taskSetup()]);
   const gave = ctx.assignsOthers || gaveAny;
-  const tabs: TaskView[] = [
+  const tabs: (TaskView | "deleted")[] = [
     ...(hasEmployee ? (["mine"] as const) : []),
     ...(gave ? (["given"] as const) : []),
     ...(ctx.assignsOthers || manages ? (["team"] as const) : []),
     ...(ctx.assignsOthers || manages ? (["recurring"] as const) : []),
     ...(manages ? (["setup"] as const) : []),
+    // Task admins: deleted tasks, to restore or remove for good (?view=deleted).
+    ...(manages ? (["deleted"] as const) : []),
   ];
-  const view = tabs.includes(params.view) ? params.view : tabs[0]!;
+  const asked = sp.view === "deleted" ? "deleted" : params.view;
+  const view = tabs.includes(asked) ? asked : tabs[0]!;
   const listViews = tabs.filter((t): t is "mine" | "given" | "team" => t === "mine" || t === "given" || t === "team");
   const isList = view === "mine" || view === "given" || view === "team";
   const detailId = Number(sp.id);
 
-  const [counts, rows, recurrences, detail] = await Promise.all([
+  const [counts, rows, recurrences, detail, deleted] = await Promise.all([
     tabCounts(user, ctx, listViews),
     isList ? listTasks(user, ctx, view, params) : null,
     view === "recurring" ? listRecurrences(user, ctx) : null,
     Number.isInteger(detailId) && detailId > 0 ? taskDetail(user, ctx, detailId) : null,
+    view === "deleted" ? listDeletedTasks(user, ctx, params.q) : null,
   ]);
 
   return (
@@ -62,6 +66,7 @@ export default async function TasksPage({ searchParams }: { searchParams: Promis
       meId={user.employeeId}
       canCreate={ctx.people.length > 0}
       recurrences={recurrences}
+      deleted={deleted}
       detail={detail}
       openNew={sp.new !== undefined && ctx.people.length > 0}
     />
